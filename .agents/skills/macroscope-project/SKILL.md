@@ -40,8 +40,9 @@ FredProject/
 │   ├── watchlist.py       ← add/remove/get_all stocks
 │   ├── price_data.py      ← Hourly price download & storage
 │   ├── financials.py      ← .info fundamentals snapshots
-│   ├── quant.py           ← EMA/RSI signals
-│   ├── output.py          ← Console report formatter
+│   ├── quant.py           ← Algorithm classes + legacy EMA/RSI signals
+│   ├── signal_ensemble.py ← Weighted multi-algo ensemble pipeline
+│   ├── output.py          ← Console report formatter (ensemble + legacy)
 │   ├── integration.py     ← Pipeline orchestrator (run all)
 │   ├── trades.py          ← Executed orders ledger & FIFO P&L calculator
 │   └── _old/              ← Archived FRED/Streamlit files (not in use)
@@ -153,7 +154,7 @@ See `src/db.py` for the full column list grouped by category.
 
 ### `quant.py`
 
-**Legacy API** (used by integration.py / output.py pipeline):
+**Legacy API** (preserved, no longer in the default pipeline path):
 
 | Function | Signature | Notes |
 |----------|-----------|-------|
@@ -161,12 +162,6 @@ See `src/db.py` for the full column list grouped by category.
 | `compute_rsi` | `(series, period=14) → pd.Series` | Wilder's RSI via ewm |
 | `generate_signal` | `(close) → dict` | Returns signal, last_close, ema_fast, ema_slow, rsi, trend |
 | `analyse_watchlist` | `() → pd.DataFrame` | All stocks × all signal fields |
-
-**Signal logic** (legacy):
-- `BUY`:  EMA(20) > EMA(50)  AND  40 < RSI < 70
-- `SELL`: EMA(20) < EMA(50)  AND  RSI < 45
-- `HOLD`: everything else
-- `INSUFFICIENT DATA`: fewer than 64 rows available
 
 **Quantitative algorithm classes** (spec §1.1–§3.2):
 
@@ -181,6 +176,27 @@ See `src/db.py` for the full column list grouped by category.
 
 **Dependencies**: scikit-learn, statsmodels, arch (in requirements.txt).
 **Helper**: `fetch_ohlcv(ticker)` downloads OHLCV from yfinance for algorithms needing H/L/V.
+
+### `signal_ensemble.py`
+
+**Purpose**: Weighted multi-algorithm ensemble that replaces the legacy single-algorithm pipeline.
+
+| Class / Object | Signature | Notes |
+|----------------|-----------|-------|
+| `HorizonProfile` | dataclass | Holds weights, thresholds, algo params, OHLCV fetch config |
+| `DEFAULT_PROFILES` | dict | Pre-defined profiles for "short", "mid", "long" horizons |
+| `EnsembleSignalPipeline` | `(horizon="mid")` | Main orchestrator |
+| `.analyse_stock` | `(ticker) → dict` | Runs all 5 algos on one stock |
+| `.analyse_watchlist` | `() → pd.DataFrame` | Runs ensemble for entire watchlist |
+
+**Algorithms used** (5 single-stock; PairsTradingZScore excluded — requires two tickers):
+DualEMACrossover, DonchianBreakout, BollingerBands, ARIMAGARCHModel, RandomForestSignal.
+
+**Normalisation**: Each algo's output is mapped to [-1, +1]. Signal arrays use last value directly;
+ARIMA-GARCH divides position_size by max_leverage; RF maps probability_up linearly.
+
+**Weight renormalisation**: If an algo fails (insufficient data, convergence), its weight is
+redistributed proportionally to the remaining successful algos.
 
 ### `trades.py`
 | Function | Signature | Notes |
@@ -198,12 +214,14 @@ See `src/db.py` for the full column list grouped by category.
 ### `output.py`
 | Function | Signature | Notes |
 |----------|-----------|-------|
-| `print_report` | `(signals_df, financials_df=None)` | `financials_df` = output of `financials.load_latest()` |
+| `print_report` | `(signals_df, financials_df=None)` | Auto-detects ensemble vs legacy format |
+
+Auto-detection: if `composite_score` column exists → ensemble report; otherwise → legacy report.
 
 ### `integration.py`
 | Function | Signature | Notes |
 |----------|-----------|-------|
-| `update_all` | `(skip_prices=False, skip_financials=False)` | Full pipeline: init → prices → financials → signals → report |
+| `update_all` | `(skip_prices=False, skip_financials=False, horizon="mid")` | Full pipeline: init → prices → financials → ensemble signals → report |
 
 ---
 
@@ -220,16 +238,22 @@ watchlist.add("AAPL")
 price_data  financials
 (hourly)    (.info snap)
    │           │
-   └─────┬─────┘
-         ▼
-       quant
-    (EMA/RSI signals)
-         │
-         ▼
-       output
-    (console report)
-         ▲
-   integration.update_all()
+   │     ┌─────┘
+   │     │
+   ▼     ▼
+signal_ensemble.EnsembleSignalPipeline(horizon)
+   │  ├─ DualEMACrossover     ─┐
+   │  ├─ DonchianBreakout     ─┤
+   │  ├─ BollingerBands       ─┤─ normalise → weight → aggregate
+   │  ├─ ARIMAGARCHModel      ─┤
+   │  └─ RandomForestSignal   ─┘
+   │    (also fetches OHLCV from yfinance)
+   │
+   ▼
+ output.print_report()
+ (ensemble or legacy format)
+        ▲
+ integration.update_all(horizon="mid")
 
 trades.record_order("AAPL", "BUY", ...)
         │
@@ -264,14 +288,30 @@ trades.record_order("AAPL", "BUY", ...)
 import sys; sys.path.insert(0, "src")
 import watchlist, integration
 watchlist.add("TSLA")
-integration.update_all()   # download prices + financials + signal
+integration.update_all()   # download prices + financials + ensemble signals
 ```
 
-### Running signals only (no network)
+### Running ensemble signals only (no network for prices/financials)
+```python
+import signal_ensemble, financials, output
+pipeline = signal_ensemble.EnsembleSignalPipeline(horizon="mid")
+signals = pipeline.analyse_watchlist()  # fetches OHLCV from yfinance
+output.print_report(signals, financials_df=financials.load_latest())
+```
+
+### Running legacy signals (backward compatible)
 ```python
 import quant, financials, output
 signals = quant.analyse_watchlist()
 output.print_report(signals, financials_df=financials.load_latest())
+```
+
+### Analysing a single stock with ensemble
+```python
+import signal_ensemble
+pipeline = signal_ensemble.EnsembleSignalPipeline(horizon="short")
+result = pipeline.analyse_stock("AAPL")
+print(result["signal"], result["composite_score"], result["algo_scores"])
 ```
 
 ### Prices only update
