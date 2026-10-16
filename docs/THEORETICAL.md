@@ -342,12 +342,17 @@ This means fees are fully reflected in the realised P&L of each matched lot, rat
 
 - **Realised P&L**: Calculated when a SELL order is matched against BUY lots:
   $$\text{realised\_pnl} = \text{matched\_qty} \times (\text{proceeds\_per\_share} - \text{cost\_per\_share})$$
+  $$\text{realised\_pnl\_pct} = \frac{\text{realised\_pnl}}{\text{realised\_cost}} \times 100$$
+  where $\text{realised\_cost} = \sum (\text{matched\_qty} \times \text{cost\_per\_share})$.
 
 - **Unrealised P&L**: For open (unmatched) BUY lots, the current market price (most recent close from `price_data`) is used for mark-to-market valuation:
   $$\text{unrealised\_pnl} = \text{market\_value} - \text{total\_invested}$$
+  $$\text{unrealised\_pnl\_pct} = \frac{\text{unrealised\_pnl}}{\text{total\_invested}} \times 100$$
   where $\text{market\_value} = \text{open\_qty} \times \text{current\_price}$ and $\text{total\_invested} = \text{open\_qty} \times \text{avg\_cost}$.
 
-- **Total P&L**: The sum of realised and unrealised, giving a complete picture of portfolio performance.
+- **Total P&L**: The sum of realised and unrealised, giving a complete picture of portfolio performance:
+  $$\text{total\_pnl} = \text{realised\_pnl} + \text{unrealised\_pnl}$$
+  $$\text{total\_pnl\_pct} = \frac{\text{total\_pnl}}{\text{realised\_cost} + \text{total\_invested}} \times 100$$
 
 ### FIFO Matching Example
 

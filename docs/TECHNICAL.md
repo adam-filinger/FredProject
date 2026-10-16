@@ -605,12 +605,12 @@ trades.print_pnl_report()
 - When a SELL is encountered, matches against the oldest lots first
 - Cost per share includes buy-side fees; proceeds per share deducts sell-side fees
 - Warns if a SELL exceeds known open lots (short selling not modelled)
-- Returns: `realised_pnl`, `open_lots`, `total_open_qty`, `avg_cost`, `total_fees`
+- Returns: `realised_pnl`, `realised_pnl_pct`, `open_lots`, `total_open_qty`, `avg_cost`, `total_fees`, `realised_cost`
 
 **`pnl_all(use_live_prices=True)`**:
 - Extends `pnl_by_ticker()` with mark-to-market data
 - Reads the most recent close price from `price_data.load(ticker)` for each stock
-- Calculates: `market_value`, `unrealised_pnl`, `total_pnl`
+- Calculates: `market_value`, `unrealised_pnl`, `unrealised_pnl_pct`, `total_pnl`, `total_pnl_pct`
 - If `use_live_prices=False`, unrealised columns are set to NaN
 
 ---

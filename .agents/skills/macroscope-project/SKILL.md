@@ -204,11 +204,12 @@ redistributed proportionally to the remaining successful algos.
 | `record_order` | `(ticker, side, quantity, price, executed_at=None, fee=0.0, notes=None) → int` | Inserts one BUY/SELL order; returns new row id |
 | `load` | `(ticker) → pd.DataFrame` | All orders for one ticker; prices in dollars |
 | `load_all` | `() → pd.DataFrame` | All orders for all tickers |
-| `pnl_by_ticker` | `() → pd.DataFrame` | FIFO P&L per ticker: realised_pnl, open_qty, avg_cost, total_fees, total_invested |
-| `pnl_all` | `(use_live_prices=True) → pd.DataFrame` | Full portfolio P&L incl. unrealised (mark-to-market via price_data.load) |
-| `print_pnl_report` | `(use_live_prices=True)` | Formatted console P&L report |
+| `pnl_by_ticker` | `() → pd.DataFrame` | FIFO P&L per ticker: realised_pnl, realised_pnl_pct, open_qty, avg_cost, total_fees, total_invested, realised_cost |
+| `pnl_all` | `(use_live_prices=True) → pd.DataFrame` | Full portfolio P&L in $ and % (realised_pnl_pct, unrealised_pnl_pct, total_pnl_pct) |
+| `print_pnl_report` | `(use_live_prices=True)` | Formatted console P&L report (with $ and % returns) |
 
 **P&L method**: FIFO — oldest BUY lots matched first against SELL orders.  
+**Percentage P&L**: Tracks `realised_pnl_pct` on closed lots, `unrealised_pnl_pct` on open positions, and `total_pnl_pct` on total capital deployed.  
 **Fee allocation**: buy-side fee added to cost/share; sell-side fee deducted from proceeds/share.
 
 ### `output.py`
