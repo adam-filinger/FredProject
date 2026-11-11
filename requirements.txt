@@ -6,3 +6,5 @@ python-dotenv>=1.0.0
 scikit-learn>=1.4.0
 statsmodels>=0.14.0
 arch>=7.0.0
+yfinance>=0.2.30
+

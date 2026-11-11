@@ -645,6 +645,26 @@ integration.update_all(skip_prices=True)  # Signals only (no network)
 
 ---
 
+### 5.9 `execution.py` — Trade Execution
+
+**Purpose**: Translates watchlist signals (`BUY`, `SELL`, `HOLD`) into live orders recorded in the trade ledger (`executed_orders` table).
+
+**Key Features**:
+- **Budget Modes**:
+  - `budget > 0`: Allocates fixed dollar amount equally across all `BUY` signals, then executes `SELL` signals.
+  - `budget == 0` (Self-funding / Rebalancing): **Executes all `SELL` signals first**, calculates the total proceeds freed from liquidated lots, and redistributes those freed funds equally across all `BUY` signals.
+- **Position Sizing**: Sells `sell_fraction` (default 50%) of the open position.
+- **Price Resolution**: Live market price is fetched from yfinance (`currentPrice`, `regularMarketPrice`, `previousClose`), falling back to the most recent price in the database if offline.
+
+```python
+import execution
+# Self-funding: sells first, redistributes freed capital to BUY signals
+execution.execute_trades(budget=0)
+```
+
+
+---
+
 ## 6. Data Conventions & Design Decisions
 
 | Decision | Choice | Rationale |

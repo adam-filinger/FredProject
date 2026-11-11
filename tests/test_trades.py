@@ -123,6 +123,120 @@ class TestTradesPnlPct(unittest.TestCase):
         self.assertAlmostEqual(row_live["total_pnl"], 300.0, places=2)
         self.assertAlmostEqual(row_live["total_pnl_pct"], 30.0, places=2)
 
+    def test_daily_pnl_history_empty(self):
+        df = trades.daily_pnl_history()
+        self.assertTrue(df.empty)
+        self.assertIn("market_value", df.columns)
+        self.assertIn("total_pnl", df.columns)
+
+        df_t = trades.daily_pnl_history(ticker="AAPL")
+        self.assertTrue(df_t.empty)
+        self.assertIn("ticker", df_t.columns)
+        self.assertIn("close", df_t.columns)
+
+    def test_daily_pnl_history_mark_to_market_daily(self):
+        conn = db.get_conn()
+        cur = conn.cursor()
+        stock_id = cur.execute("SELECT ID FROM stock WHERE ticker = 'AAPL'").fetchone()[0]
+
+        # Seed price candles for 3 days
+        cur.executemany(
+            "INSERT INTO price_data (stock_id, time, price) VALUES (?, ?, ?)",
+            [
+                (stock_id, "2026-10-01T20:00:00Z", 10000),  # $100.00
+                (stock_id, "2026-10-02T20:00:00Z", 11000),  # $110.00
+                (stock_id, "2026-10-05T20:00:00Z", 10500),  # $105.00
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        # Orders:
+        # Day 1: BUY 10 @ $100
+        trades.record_order("AAPL", "BUY", quantity=10.0, price=100.0, executed_at="2026-10-01T10:00:00Z")
+        # Day 3: SELL 5 @ $105
+        trades.record_order("AAPL", "SELL", quantity=5.0, price=105.0, executed_at="2026-10-05T11:00:00Z")
+
+        # Portfolio Daily P&L Table
+        df = trades.daily_pnl_history()
+        self.assertEqual(len(df), 3)
+        self.assertEqual(list(df.index), ["2026-10-01", "2026-10-02", "2026-10-05"])
+
+        # Day 1: 10 shares @ 100 close -> mkt_val 1000, cost 1000, total_pnl 0
+        d1 = df.loc["2026-10-01"]
+        self.assertAlmostEqual(d1["market_value"], 1000.0, places=2)
+        self.assertAlmostEqual(d1["cost_basis"], 1000.0, places=2)
+        self.assertAlmostEqual(d1["realised_pnl"], 0.0, places=2)
+        self.assertAlmostEqual(d1["unrealised_pnl"], 0.0, places=2)
+        self.assertAlmostEqual(d1["total_pnl"], 0.0, places=2)
+        self.assertAlmostEqual(d1["daily_pnl"], 0.0, places=2)
+
+        # Day 2: 10 shares @ 110 close -> mkt_val 1100, unrealised +100, daily_pnl +100
+        d2 = df.loc["2026-10-02"]
+        self.assertAlmostEqual(d2["market_value"], 1100.0, places=2)
+        self.assertAlmostEqual(d2["cost_basis"], 1000.0, places=2)
+        self.assertAlmostEqual(d2["unrealised_pnl"], 100.0, places=2)
+        self.assertAlmostEqual(d2["total_pnl"], 100.0, places=2)
+        self.assertAlmostEqual(d2["daily_pnl"], 100.0, places=2)
+
+        # Day 3: 5 shares sold @ 105 (realised +25). 5 shares held @ 105 close (unrealised +25).
+        # Total P&L = +50. Day-over-day change = 50 - 100 = -50.
+        d3 = df.loc["2026-10-05"]
+        self.assertAlmostEqual(d3["market_value"], 525.0, places=2)
+        self.assertAlmostEqual(d3["cost_basis"], 500.0, places=2)
+        self.assertAlmostEqual(d3["realised_pnl"], 25.0, places=2)
+        self.assertAlmostEqual(d3["unrealised_pnl"], 25.0, places=2)
+        self.assertAlmostEqual(d3["total_pnl"], 50.0, places=2)
+        self.assertAlmostEqual(d3["daily_pnl"], -50.0, places=2)
+
+    def test_daily_pnl_history_horizon_filtering(self):
+        conn = db.get_conn()
+        cur = conn.cursor()
+        stock_id = cur.execute("SELECT ID FROM stock WHERE ticker = 'AAPL'").fetchone()[0]
+
+        cur.executemany(
+            "INSERT INTO price_data (stock_id, time, price) VALUES (?, ?, ?)",
+            [
+                (stock_id, "2026-10-01T20:00:00Z", 10000),
+                (stock_id, "2026-10-02T20:00:00Z", 11000),
+                (stock_id, "2026-10-05T20:00:00Z", 10500),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        trades.record_order("AAPL", "BUY", quantity=10.0, price=100.0, executed_at="2026-10-01T10:00:00Z")
+
+        # Slice with start_date and end_date
+        df_sliced = trades.daily_pnl_history(start_date="2026-10-02", end_date="2026-10-05")
+        self.assertEqual(len(df_sliced), 2)
+        self.assertEqual(list(df_sliced.index), ["2026-10-02", "2026-10-05"])
+
+        # Horizon '3d'
+        df_3d = trades.daily_pnl_history(horizon="3d")
+        self.assertTrue(len(df_3d) >= 1)
+
+    def test_daily_pnl_history_single_ticker(self):
+        conn = db.get_conn()
+        cur = conn.cursor()
+        stock_id = cur.execute("SELECT ID FROM stock WHERE ticker = 'AAPL'").fetchone()[0]
+        cur.execute(
+            "INSERT INTO price_data (stock_id, time, price) VALUES (?, ?, ?)",
+            (stock_id, "2026-10-01T20:00:00Z", 10000),
+        )
+        conn.commit()
+        conn.close()
+
+        trades.record_order("AAPL", "BUY", quantity=10.0, price=100.0, executed_at="2026-10-01T10:00:00Z")
+
+        df = trades.daily_pnl_history(ticker="AAPL")
+        self.assertEqual(len(df), 1)
+        row = df.iloc[0]
+        self.assertEqual(row["ticker"], "AAPL")
+        self.assertAlmostEqual(row["close"], 100.0, places=2)
+        self.assertAlmostEqual(row["open_qty"], 10.0, places=2)
+        self.assertAlmostEqual(row["avg_cost"], 100.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

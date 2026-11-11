@@ -1,182 +1,194 @@
-# MacroScope 📊
+# MacroScope 📈
 
-An interactive, production-grade macroeconomic data visualization and analysis platform powered by **Streamlit**, **Plotly**, and the **FRED API**.
+[![Python Version](https://img.shields.io/badge/python-3.10%20%7C%203.14-blue.svg)](https://www.python.org/)
+[![Database](https://img.shields.io/badge/database-SQLite-blue.svg)](https://www.sqlite.org/)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Tests](https://img.shields.io/badge/tests-7%20passed-success.svg)](tests/)
 
----
+**MacroScope** is a modular, production-ready quantitative stock research, multi-algorithm signal generation, and automated trade execution pipeline in Python.
 
-## 📖 Project Overview
-
-**MacroScope** is designed for economists, researchers, and financial developers who need a quick, highly responsive, and modular dashboard to parse global and national economic trends. Leveraging the Federal Reserve Economic Data (FRED) API, MacroScope allows users to query over 800,000 time-series datasets, visualize key indicators like GDP, CPI, and Unemployment, and dissect historical point-in-time data revisions (ALFRED) without leaving their browser.
-
-The system emphasizes:
-* **Clean Code Architecture:** Strict separation of concerns across presentation, business logic, configuration, and data storage.
-* **Performance Optimization:** Protects rate limits through a unique **Hybrid Caching Engine**.
-* **Intuitive User Journey:** Eliminates the need to memorize raw economic database parameters through human-readable transformation dialogs.
+It ingests market data from Yahoo Finance into a local SQLite database, computes signals from a weighted multi-model ensemble (Momentum, Breakout, Mean-Reversion, Econometric ARIMA-GARCH, and Machine Learning Random Forest), executes orders in both external-budget and self-funding zero-budget modes, and tracks portfolio P&L using FIFO accounting.
 
 ---
 
-## 🛠️ Tech Stack
+## 🚀 Key Features
 
-* **Frontend Framework:** [Streamlit](https://streamlit.io/) (Decoupled React-based UI orchestration)
-* **Visualization Engine:** [Plotly Graph Objects & Express](https://plotly.com/python/) (Interactive, high-performance web charting)
-* **Database & Persistence:** SQLite (Pure standard-library local persistence layer)
-* **API Wrapper:** [fredapi](https://github.com/mortada/fredapi) (Python wrapper for Federal Reserve Economic Data)
-* **Data Core:** Pandas & NumPy (Scientific analysis and time-series dataframe operations)
-
----
-
-## 💡 Key Features & Functionality
-
-### 1. Macro Snapshot Dashboard
-* **Dynamic Core Indicators:** Quick-view dashboards tracking crucial indices such as Real Gross Domestic Product (Real GDP), Consumer Price Index (CPI/Inflation), Unemployment Rates, and the Federal Funds Rate.
-* **Transformation Engines:** Seamless on-the-fly toggling between raw index values (`lin`), absolute change (`chg`), period-over-period percent change (`pch`), year-over-year percentage change (`pc1`), or natural logarithms (`log`).
-
-### 2. Custom Search Engine
-* **Full-text Querying:** Programmatic discovery using natural query terms (e.g., "unemployment rate of Texas" or "GDP of America"). Shows matching lists sorted by popular database downloads.
-* **Dynamic Config Dialogs:** Modern Streamlit dialog modal pop-ups (`@st.dialog`) allow users to click a series, select custom frequencies (Daily, Weekly, Monthly, Quarterly, Annual), choose aggregation rules (Average, Sum, End of Period), and plot interactive timeframes.
-* **Metadata Context Panel:** Integrates expanders to expose source information, data footnotes, and methodology notes directly inside the application.
-
-### 3. Historical Revisions Tracker (ALFRED Integration)
-* **Vintage Date Analysis:** Understands what data was known when by comparing initial estimates with subsequent revisions.
-* **Realtime Analytics:** Maps `realtime_start` and `realtime_end` values over an economic timeline.
+- **🌐 Global Watchlist Management**: Track equities across global exchanges (US, London Stock Exchange `.L`, Euronext `.AS`, ETFs) with automatic company metadata and currency ingestion.
+- **⚡ Incremental Data Ingestion**: Intelligently fetches only missing hourly price candles (`MAX(time)`) and stores prices in integer cents (`price * 100`) to completely eliminate floating-point rounding errors.
+- **📊 Daily Fundamental Snapshots**: Captures 53 fundamental health, valuation, and balance-sheet metrics from Yahoo Finance per stock, automatically deduplicating daily snapshots.
+- **🧠 Multi-Algorithm Signal Ensemble**:
+  - **Dual EMA Crossover (`DualEMACrossover`)**: Trend-following momentum.
+  - **Donchian Breakout (`DonchianBreakout`)**: Volatility channel expansion.
+  - **Bollinger Bands (`BollingerBands`)**: Statistical mean-reversion ($\pm 2\sigma$).
+  - **ARIMA-GARCH (`ARIMAGARCHModel`)**: Econometric conditional mean and volatility clustering.
+  - **Random Forest (`RandomForestSignal`)**: Machine learning classifier trained on technical OHLCV features.
+  - Continuous $[-1.0, +1.0]$ score normalisation with horizon weighting (`short`, `mid`, `long`).
+- **💰 Zero-Budget / Self-Funding Trade Execution**:
+  - Liquidates open positions on `SELL` signals first (default 50%).
+  - Pools cash proceeds into `freed_funds`.
+  - Reallocates freed cash equally across `BUY` candidates with zero net capital injection.
+  - Also supports fixed external cash budgets (`BUDGET > 0`).
+- **📖 FIFO Trade Ledger & P&L**:
+  - Records executions in SQLite `executed_orders` table.
+  - Matches lots using First-In, First-Out (FIFO) cost-basis accounting.
+  - Computes realised gains/losses, unrealised mark-to-market valuations, and percentual returns.
+- **🖥️ Dual Interfaces**: Run unattended via CLI pipeline (`src/integration.py`) or interactively inspect models in Jupyter (`yfin.ipynb`).
 
 ---
 
-## ⚡ Architecture & Caching Strategy
-
-The FRED API has a standard request limit of **120 requests per minute**. Because Streamlit executes scripts from top-to-bottom on every user click, MacroScope employs a **Hybrid Hot/Cold Caching Pipeline**:
+## 📐 Architecture Overview
 
 ```
-                     +---------------------------+
-                     | User Requests Data Series |
-                     +-------------+-------------+
-                                   |
-                     [ Is it in Hot (RAM) Cache? ]
-                     +-------------+-------------+
-                               Yes | No
-                                   |
-           +-----------------------v-------------------------+
-           | Serving Instantly (RAM)  [ Is it in SQL DB Cache? ]
-           +-----------------------+-------------+-----------+
-                                             Yes | No
-                                                 |
-             +-----------------------------------v-------------------------+
-             | Reading from SQLite and  [ Fetch from Remote API (FRED) ]    |
-             | Loading to RAM            +---------------+-----------------+
-             +---------------------------+               |
-                                                         v
-                                              [ Save to SQLite & RAM ]
-```
-
-1. **Hot Cache (RAM):** Implemented using Streamlit's `@st.cache_data` decorator. Re-renders UI charts with microsecond-level latency during active application use.
-2. **Cold Cache (Disk Persistence):** Uses a local SQLite database (`data/macroscope_cache.db`) to preserve historical observation data across app restarts, preparing the framework for bookmark storage and layout retention in future releases.
-
----
-
-## 📂 Directory Structure
-
-Our folder layout follows absolute separation of concerns to guarantee long-term stability and painless CI/CD deployment:
-
-```text
-macroscope/
-│
-├── .env.example             # Safe blueprint for API environments (no secrets)
-├── .gitignore               # Ignores database files, local environment configurations, and virtual environments
-├── README.md                # General documentation and quick start guide
-├── requirements.txt         # Package dependency tree
-├── pyproject.toml           # PEP 518 modern standard build tools configuration
-│
-├── assets/                  # UI assets and styles
-│   └── custom.css           # Styling modifications override
-│
-├── data/                    # Storage directory for databases
-│   ├── .gitkeep             # Holds empty directory under Git
-│   └── macroscope_cache.db  # (Git-ignored) Persistent SQLite database cache
-│
-├── src/                     # Codebase package directory
-│   ├── __init__.py          # Marks source files as importable Python modules
-│   ├── app.py               # Main UI rendering, sidebar routing, and dialogue controller
-│   ├── config.py            # Environment validation and path resolution utilities
-│   ├── database.py          # SQLite schema, transaction logic, and reads/writes
-│   ├── data_fetcher.py      # Core FRED client wrapper and Hybrid Caching router
-│   └── charts.py            # Decoupled visualization mapping using Plotly interactive charts
-│
-└── tests/                   # Automated testing framework
-    ├── __init__.py          
-    ├── test_database.py     # Verifies SQLite schema creation and transaction procedures
-    └── test_data_fetcher.py # Mocks API integration and validates error handling limits
+                        Yahoo Finance API (yfinance)
+                                     │
+                 ┌───────────────────┴───────────────────┐
+                 ▼                                       ▼
+        Hourly Prices (1h OHLCV)              Daily Fundamentals (.info)
+                 │                                       │
+                 ▼                                       ▼
+       price_data.update_all()                 financials.update_all()
+                 │                                       │
+                 └───────────────────┬───────────────────┘
+                                     ▼
+                          SQLite (macroscope.db)
+                     ┌───────────────┴───────────────┐
+                     ▼                               ▼
+                 stock / price_data         stock_financials
+                     │                               │
+                     └───────────────┬───────────────┘
+                                     ▼
+                    signal_ensemble.EnsembleSignalPipeline
+                                     │
+         ┌───────────────┬───────────┼───────────┬───────────────┐
+         ▼               ▼           ▼           ▼               ▼
+      Dual EMA       Donchian    Bollinger   ARIMA-GARCH   Random Forest
+      (Trend)       (Breakout)  (Reversion) (Econometric)      (ML)
+         │               │           │           │               │
+         └───────────────┴───────────┼───────────┴───────────────┘
+                                     ▼
+                      Weighted Normalised Aggregation
+                                     ▼
+                        Composite Signal (BUY/HOLD/SELL)
+                                     │
+                 ┌───────────────────┴───────────────────┐
+                 ▼                                       ▼
+       output.print_report()                  execution.execute_trades()
+         (Terminal Dashboard)                (Zero-Budget / Self-Funding)
+                                                         │
+                                                         ▼
+                                                executed_orders table
+                                                         │
+                                                         ▼
+                                                trades.pnl_all()
+                                                 (FIFO P&L Ledger)
 ```
 
 ---
 
-## 🚀 Quick Start Tutorial
+## ⚡ Quick Start
 
-Follow these clear, step-by-step instructions to get the application up and running on your local machine (tested on macOS, Linux, and Windows).
+### 1. Prerequisites & Virtual Environment
 
-### Prerequisites
-* **Python 3.9+** installed on your machine.
-* A free **FRED API Key**. Register for a key at: [St. Louis Fed API Keys](https://fred.stlouisfed.org/docs/api/api_key.html)
+MacroScope requires **Python 3.10+** (tested up to Python 3.14).
 
----
-
-### Step 1: Clone the Repository
-Open your Terminal (or Command Prompt) and execute:
 ```bash
-git clone https://github.com/your-username/macroscope.git
-cd macroscope
-```
+# Clone repository
+git clone https://github.com/adam-filinger/FredProject.git
+cd FredProject
 
-### Step 2: Configure Environment Variables
-Create your local environment file by copying the template file:
-```bash
-cp .env.example .env
-```
-Open the `.env` file in your preferred text editor (e.g., VS Code, Vim, or Nano) and replace the placeholder value with your actual FRED API key:
-```ini
-FRED_API_KEY=your_actual_32_character_fred_api_key
-```
+# Create and activate virtual environment
+python3 -m venv .venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 
-### Step 3: Initialize Virtual Environment
-Set up an isolated environment to prevent library conflicts:
-```bash
-# Create the environment
-python3 -m venv venv
-
-# Activate the environment (macOS/Linux)
-source venv/bin/activate
-
-# Activate the environment (Windows PowerShell)
-.\venv\Scripts\Activate.ps1
-```
-
-### Step 4: Install Dependencies
-Run the installation command to fetch all required libraries listed in our dependency config:
-```bash
-pip install --upgrade pip
+# Install dependencies
 pip install -r requirements.txt
 ```
 
-### Step 5: Start the App Server
-Launch the application server utilizing the execution path from the project root:
+### 2. Run the Full Pipeline
+
+Execute the end-to-end pipeline (database initialisation, data download, ensemble signal generation, and formatted console report):
+
 ```bash
-streamlit run src/app.py
+python src/integration.py
 ```
 
-Streamlit will automatically build the components, trigger SQLite database initialization inside the `/data` folder, and open your default web browser to the application page (typically at `http://localhost:8501`).
+### 3. Interactive Prototyping
+
+Open and run the self-contained analysis notebook in Jupyter or your IDE:
+
+```bash
+jupyter lab yfin.ipynb
+# or
+jupyter notebook yfin.ipynb
+```
 
 ---
 
-## 🧪 Running Automated Tests
+## 📁 Project Directory Structure
 
-Keep your app codebase secure and stable. To verify directory layout paths and database integration functions, execute the standard unit test framework:
-```bash
-python -m unittest discover -s tests
+```text
+FredProject/
+├── macroscope.db               # SQLite database (persistent storage)
+├── pyproject.toml              # Project packaging & metadata (PEP 518/621)
+├── requirements.txt            # Dependency manifest
+├── README.md                   # Project overview & quickstart (this file)
+├── CONTRIBUTING.md             # Developer guidelines & contribution standards
+├── yfin.ipynb                  # Prototyping and exploration notebook
+│
+├── src/                        # Modular pipeline source code
+│   ├── db.py                   # Shared SQLite DB connection & schema initialisation
+│   ├── watchlist.py            # Watchlist CRUD operations & metadata fetcher
+│   ├── price_data.py           # Incremental hourly candle downloader & loader
+│   ├── financials.py           # Daily fundamental snapshot downloader & loader
+│   ├── quant.py                # Mathematical quantitative models & algorithms
+│   ├── signal_ensemble.py      # Multi-algorithm weighted ensemble pipeline
+│   ├── output.py               # ASCII dashboard formatter with score bars
+│   ├── integration.py          # Orchestrator running end-to-end scheduled jobs
+│   ├── trades.py               # Executed orders ledger & FIFO P&L calculator
+│   └── execution.py            # Order executor (zero-budget & fixed-budget)
+│
+├── tests/                      # Automated test suite
+│   ├── test_execution.py       # Unit tests for order execution logic
+│   └── test_trades.py          # Unit tests for FIFO lot matching & P&L
+│
+└── docs/                       # Comprehensive documentation
+    ├── index.md                # Documentation portal & sitemap
+    ├── QUICKSTART.md           # Step-by-step developer onboarding
+    ├── ARCHITECTURE.md         # Deep-dive system architecture & data flow
+    ├── API_REFERENCE.md        # Complete function signatures & public API reference
+    ├── TECHNICAL.md            # Technical specifications & edge cases
+    ├── THEORETICAL.md          # Quantitative formulas & mathematical models
+    └── CHANGELOG.md            # Version release notes & history
 ```
 
 ---
 
-## 🔮 Future Roadmap Plan
+## 🧪 Running Tests
 
-* **Saved Dashboard Layouts:** Storing custom search configurations and user selections locally inside the SQLite database to rebuild screens instantly.
-* **NBER Recession Shading:** Adding automatic gray-shaded bars to Plotly timelines during historic US economic recessions.
-* **Multi-Series Plotting:** Overlaying multiple series on a dual-Y axis or multi-panel charts to directly visualize key economic correlations (e.g., Fed Funds Rate vs. Core CPI inflation).
+MacroScope uses Python's standard `unittest` framework with isolated temporary databases for test executions:
+
+```bash
+# Run test suite
+python -m unittest tests/test_execution.py tests/test_trades.py
+```
+
+---
+
+## 📚 Documentation Index
+
+For detailed guides, please refer to the documentation suite in [docs/](file:///Users/adamfilinger/FredProject/docs):
+
+- **[docs/index.md](file:///Users/adamfilinger/FredProject/docs/index.md)**: Documentation portal.
+- **[docs/QUICKSTART.md](file:///Users/adamfilinger/FredProject/docs/QUICKSTART.md)**: Developer setup, common CLI commands, and usage patterns.
+- **[docs/ARCHITECTURE.md](file:///Users/adamfilinger/FredProject/docs/ARCHITECTURE.md)**: System design, DB schema, and data conventions.
+- **[docs/API_REFERENCE.md](file:///Users/adamfilinger/FredProject/docs/API_REFERENCE.md)**: Complete public API reference for all `src/` modules.
+- **[docs/TECHNICAL.md](file:///Users/adamfilinger/FredProject/docs/TECHNICAL.md)**: Module specifications and database migration rules.
+- **[docs/THEORETICAL.md](file:///Users/adamfilinger/FredProject/docs/THEORETICAL.md)**: Quantitative financial theory, mathematical formulas, and proof sketches.
+- **[docs/CHANGELOG.md](file:///Users/adamfilinger/FredProject/docs/CHANGELOG.md)**: Release milestones and changelog.
+- **[CONTRIBUTING.md](file:///Users/adamfilinger/FredProject/CONTRIBUTING.md)**: Code style, PR guidelines, and development workflow.
+
+---
+
+## 📄 License
+
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.

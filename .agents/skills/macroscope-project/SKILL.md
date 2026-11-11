@@ -45,6 +45,7 @@ FredProject/
 │   ├── output.py          ← Console report formatter (ensemble + legacy)
 │   ├── integration.py     ← Pipeline orchestrator (run all)
 │   ├── trades.py          ← Executed orders ledger & FIFO P&L calculator
+│   ├── execution.py       ← Automated trade execution (fixed budget or self-funding)
 │   └── _old/              ← Archived FRED/Streamlit files (not in use)
 │       ├── app.py
 │       ├── charts.py
@@ -207,6 +208,8 @@ redistributed proportionally to the remaining successful algos.
 | `pnl_by_ticker` | `() → pd.DataFrame` | FIFO P&L per ticker: realised_pnl, realised_pnl_pct, open_qty, avg_cost, total_fees, total_invested, realised_cost |
 | `pnl_all` | `(use_live_prices=True) → pd.DataFrame` | Full portfolio P&L in $ and % (realised_pnl_pct, unrealised_pnl_pct, total_pnl_pct) |
 | `print_pnl_report` | `(use_live_prices=True)` | Formatted console P&L report (with $ and % returns) |
+| `daily_pnl_history` | `(horizon=None, days=None, start_date=None, end_date=None, ticker=None, trading_days_only=True) → pd.DataFrame` | Daily historical P&L table (one row per day) using daily closing prices |
+| `print_daily_pnl_report` | `(...)` | Formatted daily historical P&L console table |
 
 **P&L method**: FIFO — oldest BUY lots matched first against SELL orders.  
 **Percentage P&L**: Tracks `realised_pnl_pct` on closed lots, `unrealised_pnl_pct` on open positions, and `total_pnl_pct` on total capital deployed.  
@@ -223,6 +226,12 @@ Auto-detection: if `composite_score` column exists → ensemble report; otherwis
 | Function | Signature | Notes |
 |----------|-----------|-------|
 | `update_all` | `(skip_prices=False, skip_financials=False, horizon="mid")` | Full pipeline: init → prices → financials → ensemble signals → report |
+
+### `execution.py`
+| Function | Signature | Notes |
+|----------|-----------|-------|
+| `execute_trades` | `(signals=None, budget=10_000.0, sell_fraction=0.5, fee=0.0, verbose=True) → dict` | Executes trades from signals. If `budget=0`, sells first and redistributes freed funds to BUYs. |
+
 
 ---
 
@@ -325,6 +334,13 @@ integration.update_all(skip_financials=True)
 import price_data, financials
 df = price_data.load("NVDA")          # hourly closes
 hist = financials.load_history("NVDA") # all fundamental snapshots
+```
+
+### Executing trades (self-funding / zero budget)
+```python
+import execution
+# Budget=0: executes SELLs first, then redistributes freed cash to BUY signals
+execution.execute_trades(budget=0)
 ```
 
 ---

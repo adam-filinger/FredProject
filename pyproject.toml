@@ -4,14 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "macroscope"
-version = "0.1.0"
-description = "Macroeconomic visualization tool using FRED API and Streamlit"
+version = "0.2.0"
+description = "Quantitative stock research, multi-algorithm ensemble signal generation, and automated trade execution pipeline"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
-    "streamlit>=1.35.0",
-    "fredapi>=0.5.2",
+    "yfinance>=0.2.30",
     "pandas>=2.0.0",
-    "plotly>=5.18.0",
+    "numpy>=1.24.0",
+    "scikit-learn>=1.4.0",
+    "statsmodels>=0.14.0",
+    "arch>=7.0.0",
     "python-dotenv>=1.0.0"
 ]
+

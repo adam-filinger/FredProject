@@ -27,12 +27,18 @@ pnl_all(use_live_prices=True)
 
 print_pnl_report(use_live_prices=True)
     Formatted console report with dollar and percentage P&L.
+
+daily_pnl_history(horizon=None, days=None, start_date=None, end_date=None, ticker=None, trading_days_only=True)
+    Return a daily historical P&L table (one row per day) using closing prices as reference.
+
+print_daily_pnl_report(...)
+    Formatted console report displaying the daily historical P&L table.
 """
 
 import sys
 import os
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timezone, date
+from typing import Optional, Union, List, Dict, Any, Tuple
 
 import pandas as pd
 
@@ -526,9 +532,484 @@ def print_pnl_report(use_live_prices: bool = True) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Historical Daily P&L (Mark-to-Market by Closing Prices)
+# ---------------------------------------------------------------------------
+
+def _parse_horizon(
+    horizon: Optional[Union[int, str]] = None,
+    days: Optional[int] = None,
+    start_date: Optional[Union[str, date, datetime, pd.Timestamp]] = None,
+    end_date: Optional[Union[str, date, datetime, pd.Timestamp]] = None,
+    max_date: Optional[date] = None,
+) -> Tuple[Optional[date], date]:
+    """
+    Resolve start_date and end_date from flexible horizon parameters.
+
+    Supported horizon formats:
+    - int or integer string: number of days lookback (e.g. 30, "30")
+    - string with suffix: "7d", "14d", "30d", "60d", "90d", "180d", "365d"
+    - string weeks/months/years: "1w", "2w", "1m", "3m", "6m", "1y"
+    - named presets: "short" (30d), "mid" (90d), "long" (365d), "ytd", "all", "max"
+    """
+    if max_date is None:
+        max_date = datetime.now(timezone.utc).date()
+    elif isinstance(max_date, str):
+        max_date = datetime.strptime(max_date, "%Y-%m-%d").date()
+    elif isinstance(max_date, (datetime, pd.Timestamp)):
+        max_date = max_date.date()
+
+    if end_date is not None:
+        if isinstance(end_date, str):
+            resolved_end = datetime.strptime(end_date, "%Y-%m-%d").date()
+        elif isinstance(end_date, (datetime, pd.Timestamp)):
+            resolved_end = end_date.date()
+        elif isinstance(end_date, date):
+            resolved_end = end_date
+        else:
+            resolved_end = max_date
+    else:
+        resolved_end = max_date
+
+    resolved_start = None
+
+    if start_date is not None:
+        if isinstance(start_date, str):
+            resolved_start = datetime.strptime(start_date, "%Y-%m-%d").date()
+        elif isinstance(start_date, (datetime, pd.Timestamp)):
+            resolved_start = start_date.date()
+        elif isinstance(start_date, date):
+            resolved_start = start_date
+    elif days is not None:
+        resolved_start = resolved_end - pd.Timedelta(days=days).to_pytimedelta()
+    elif horizon is not None:
+        if isinstance(horizon, int):
+            resolved_start = resolved_end - pd.Timedelta(days=horizon).to_pytimedelta()
+        elif isinstance(horizon, str):
+            h = horizon.strip().lower()
+            if h in ("all", "max"):
+                resolved_start = None
+            elif h == "ytd":
+                resolved_start = date(resolved_end.year, 1, 1)
+            elif h == "short":
+                resolved_start = resolved_end - pd.Timedelta(days=30).to_pytimedelta()
+            elif h == "mid":
+                resolved_start = resolved_end - pd.Timedelta(days=90).to_pytimedelta()
+            elif h == "long":
+                resolved_start = resolved_end - pd.Timedelta(days=365).to_pytimedelta()
+            elif h.endswith("d") and h[:-1].isdigit():
+                resolved_start = resolved_end - pd.Timedelta(days=int(h[:-1])).to_pytimedelta()
+            elif h.endswith("w") and h[:-1].isdigit():
+                resolved_start = resolved_end - pd.Timedelta(days=int(h[:-1]) * 7).to_pytimedelta()
+            elif h.endswith("m") and h[:-1].isdigit():
+                resolved_start = resolved_end - pd.Timedelta(days=int(h[:-1]) * 30).to_pytimedelta()
+            elif h.endswith("y") and h[:-1].isdigit():
+                resolved_start = resolved_end - pd.Timedelta(days=int(h[:-1]) * 365).to_pytimedelta()
+            elif h.isdigit():
+                resolved_start = resolved_end - pd.Timedelta(days=int(h)).to_pytimedelta()
+            else:
+                raise ValueError(
+                    f"Invalid horizon '{horizon}'. Expected int days or string such as "
+                    "'7d', '14d', '30d', '90d', '1m', '3m', '1y', 'ytd', 'short', 'mid', 'long', 'all'."
+                )
+
+    return resolved_start, resolved_end
+
+
+def daily_pnl_history(
+    horizon: Optional[Union[int, str]] = None,
+    days: Optional[int] = None,
+    start_date: Optional[Union[str, date, datetime, pd.Timestamp]] = None,
+    end_date: Optional[Union[str, date, datetime, pd.Timestamp]] = None,
+    ticker: Optional[str] = None,
+    trading_days_only: bool = True,
+) -> pd.DataFrame:
+    """
+    Compute daily historical portfolio or single-stock P&L using closing prices as reference.
+
+    Each row in the returned table represents exactly one day in historical P&L,
+    including cumulative mark-to-market valuation, realised/unrealised gains,
+    daily P&L changes, and return percentages.
+
+    Parameters
+    ----------
+    horizon           : Lookback window preset. Examples:
+                        - Integer days: 7, 30, 90, 365
+                        - String with unit: '7d', '14d', '30d', '90d', '1m', '3m', '6m', '1y'
+                        - Named presets: 'short' (30d), 'mid' (90d), 'long' (365d), 'ytd', 'all'
+    days              : Alternative explicit lookback in days (e.g. days=30).
+    start_date        : Explicit start date ('YYYY-MM-DD', date, or Timestamp).
+    end_date          : Explicit end date (defaults to latest available date).
+    ticker            : Optional ticker symbol (e.g. 'NVDA').
+                        If None (default), returns total portfolio-level daily P&L.
+                        If provided, returns daily P&L specifically for that ticker.
+    trading_days_only : If True (default), includes trading days with price data
+                        or trade execution events. If False, includes every calendar day.
+
+    Returns
+    -------
+    pd.DataFrame indexed by date ('YYYY-MM-DD') with columns:
+        Portfolio-level (ticker=None):
+            market_value     : Total mark-to-market value of open positions at daily close
+            cost_basis       : Cumulative cost basis of open positions
+            realised_pnl     : Cumulative realised P&L from closed lots
+            unrealised_pnl   : Mark-to-market P&L on open positions (market_value - cost_basis)
+            total_pnl        : Cumulative total P&L (realised_pnl + unrealised_pnl)
+            daily_pnl        : Day-over-day change in total P&L
+            daily_return_pct : Day-over-day percentage return (Modified Dietz)
+            total_pnl_pct    : Total cumulative percentage return on capital deployed
+            total_fees       : Cumulative transaction fees paid
+            open_positions   : Count of distinct stocks currently held
+
+        Single-ticker (ticker='XYZ'):
+            ticker           : Ticker symbol
+            close            : Daily reference closing price in dollars
+            open_qty         : Shares held at end of day
+            avg_cost         : Average cost per share of open position
+            cost_basis       : Book value of open position
+            market_value     : Current market value (open_qty * close)
+            realised_pnl     : Cumulative realised P&L from sold shares
+            unrealised_pnl   : Mark-to-market P&L (market_value - cost_basis)
+            total_pnl        : Total P&L (realised_pnl + unrealised_pnl)
+            daily_pnl        : Day-over-day change in P&L
+            total_pnl_pct    : Cumulative percentage return
+    """
+    is_single_ticker = ticker is not None
+    if is_single_ticker:
+        ticker = ticker.upper().strip()
+        all_orders = load(ticker)
+    else:
+        all_orders = load_all()
+
+    # Define empty schemas
+    portfolio_cols = [
+        "market_value", "cost_basis", "realised_pnl", "unrealised_pnl",
+        "total_pnl", "daily_pnl", "daily_return_pct", "total_pnl_pct",
+        "total_fees", "open_positions",
+    ]
+    ticker_cols = [
+        "ticker", "close", "open_qty", "avg_cost", "cost_basis",
+        "market_value", "realised_pnl", "unrealised_pnl", "total_pnl",
+        "daily_pnl", "total_pnl_pct",
+    ]
+
+    if all_orders.empty:
+        cols = ticker_cols if is_single_ticker else portfolio_cols
+        empty_df = pd.DataFrame(columns=cols)
+        empty_df.index.name = "date"
+        return empty_df
+
+    # Load daily closing prices from price_data
+    import price_data as pd_module
+
+    daily_closes: Dict[str, pd.Series] = {}
+    unique_tickers = all_orders["ticker"].unique()
+    for t in unique_tickers:
+        try:
+            df_p = pd_module.load(t)
+            if not df_p.empty:
+                daily_closes[t] = df_p.groupby(df_p.index.date)["close"].last()
+            else:
+                daily_closes[t] = pd.Series(dtype=float)
+        except Exception:
+            daily_closes[t] = pd.Series(dtype=float)
+
+    # Determine date universe
+    order_dates = set(all_orders["executed_at"].dt.date)
+    price_dates = set()
+    for s in daily_closes.values():
+        if not s.empty:
+            price_dates.update(s.index)
+
+    first_order_date = min(order_dates)
+    all_dates_set = order_dates | price_dates
+    max_available_date = max(all_dates_set) if all_dates_set else first_order_date
+
+    # Resolve horizon window
+    start_cutoff, end_cutoff = _parse_horizon(
+        horizon=horizon,
+        days=days,
+        start_date=start_date,
+        end_date=end_date,
+        max_date=max_available_date,
+    )
+
+    # Determine which dates to compute
+    if trading_days_only:
+        candidate_dates = sorted([
+            d for d in all_dates_set
+            if d >= first_order_date and d <= end_cutoff
+        ])
+    else:
+        full_range = pd.date_range(first_order_date, end_cutoff, freq="D")
+        candidate_dates = [ts.date() for ts in full_range]
+
+    if not candidate_dates:
+        cols = ticker_cols if is_single_ticker else portfolio_cols
+        empty_df = pd.DataFrame(columns=cols)
+        empty_df.index.name = "date"
+        return empty_df
+
+    records: List[Dict[str, Any]] = []
+
+    for d in candidate_dates:
+        # Include all orders executed on or before the end of date d (UTC)
+        end_of_day = (
+            pd.Timestamp(d).tz_localize("UTC")
+            + pd.Timedelta(days=1)
+            - pd.Timedelta(nanoseconds=1)
+        )
+        sub_orders = all_orders[all_orders["executed_at"] <= end_of_day]
+        if sub_orders.empty:
+            continue
+
+        if is_single_ticker:
+            res = _fifo_pnl(sub_orders.reset_index(drop=True))
+            s = daily_closes.get(ticker)
+            valid = s[s.index <= d] if s is not None and not s.empty else pd.Series(dtype=float)
+            close_p = float(valid.iloc[-1]) if not valid.empty else float(res["avg_cost"])
+
+            qty = res["total_open_qty"]
+            invested = res["avg_cost"] * qty
+            mkt_val = qty * close_p
+            unrealised = mkt_val - invested
+            total_pnl = res["realised_pnl"] + unrealised
+            tot_cost = res["realised_cost"] + invested
+            total_pnl_pct = (
+                round((total_pnl / tot_cost * 100.0), 4) if tot_cost > 1e-6 else 0.0
+            )
+
+            records.append({
+                "date": d.strftime("%Y-%m-%d"),
+                "ticker": ticker,
+                "close": round(close_p, 2),
+                "open_qty": round(qty, 4),
+                "avg_cost": round(res["avg_cost"], 2),
+                "cost_basis": round(invested, 2),
+                "market_value": round(mkt_val, 2),
+                "realised_pnl": round(res["realised_pnl"], 2),
+                "unrealised_pnl": round(unrealised, 2),
+                "total_pnl": round(total_pnl, 2),
+                "total_pnl_pct": round(total_pnl_pct, 2),
+            })
+
+        else:
+            day_mkt_val = 0.0
+            day_cost_basis = 0.0
+            day_realised_pnl = 0.0
+            day_realised_cost = 0.0
+            day_fees = 0.0
+            open_positions_count = 0
+
+            for t, group in sub_orders.groupby("ticker"):
+                res = trades_res = _fifo_pnl(group.reset_index(drop=True))
+                s = daily_closes.get(t)
+                valid = s[s.index <= d] if s is not None and not s.empty else pd.Series(dtype=float)
+                close_p = float(valid.iloc[-1]) if not valid.empty else float(trades_res["avg_cost"])
+
+                qty = trades_res["total_open_qty"]
+                invested = trades_res["avg_cost"] * qty
+                mkt_val = qty * close_p
+
+                day_mkt_val += mkt_val
+                day_cost_basis += invested
+                day_realised_pnl += trades_res["realised_pnl"]
+                day_realised_cost += trades_res["realised_cost"]
+                day_fees += trades_res["total_fees"]
+                if qty > 1e-6:
+                    open_positions_count += 1
+
+            unrealised_pnl = day_mkt_val - day_cost_basis
+            total_pnl = day_realised_pnl + unrealised_pnl
+            tot_cost = day_realised_cost + day_cost_basis
+            total_pnl_pct = (
+                round((total_pnl / tot_cost * 100.0), 4) if tot_cost > 1e-6 else 0.0
+            )
+
+            records.append({
+                "date": d.strftime("%Y-%m-%d"),
+                "market_value": round(day_mkt_val, 2),
+                "cost_basis": round(day_cost_basis, 2),
+                "realised_pnl": round(day_realised_pnl, 2),
+                "unrealised_pnl": round(unrealised_pnl, 2),
+                "total_pnl": round(total_pnl, 2),
+                "total_pnl_pct": round(total_pnl_pct, 2),
+                "total_fees": round(day_fees, 2),
+                "open_positions": open_positions_count,
+            })
+
+    if not records:
+        cols = ticker_cols if is_single_ticker else portfolio_cols
+        empty_df = pd.DataFrame(columns=cols)
+        empty_df.index.name = "date"
+        return empty_df
+
+    df = pd.DataFrame(records).set_index("date")
+
+    # Compute daily day-over-day P&L
+    df["daily_pnl"] = df["total_pnl"].diff().fillna(df["total_pnl"].iloc[0]).round(2)
+
+    if not is_single_ticker:
+        # Time-weighted daily return percentage
+        daily_ret = []
+        for i in range(len(df)):
+            if i == 0:
+                cb = df["cost_basis"].iloc[0]
+                ret = (df["daily_pnl"].iloc[0] / cb * 100.0) if cb > 1e-6 else 0.0
+            else:
+                prev_mv = df["market_value"].iloc[i - 1]
+                cost_delta = max(0.0, df["cost_basis"].iloc[i] - df["cost_basis"].iloc[i - 1])
+                base = prev_mv + cost_delta
+                ret = (df["daily_pnl"].iloc[i] / base * 100.0) if base > 1e-6 else 0.0
+            daily_ret.append(round(ret, 2))
+        df["daily_return_pct"] = daily_ret
+
+        # Reorder portfolio columns
+        df = df[portfolio_cols]
+    else:
+        # Reorder single-ticker columns
+        df = df[ticker_cols]
+
+    # Apply start_cutoff filter after computing day-over-day metrics
+    if start_cutoff is not None:
+        start_str = start_cutoff.strftime("%Y-%m-%d")
+        df = df[df.index >= start_str]
+
+    return df
+
+
+# Aliases for convenience
+daily_pnl = daily_pnl_history
+historical_pnl = daily_pnl_history
+
+
+def print_daily_pnl_report(
+    horizon: Optional[Union[int, str]] = None,
+    days: Optional[int] = None,
+    start_date: Optional[Union[str, date, datetime, pd.Timestamp]] = None,
+    end_date: Optional[Union[str, date, datetime, pd.Timestamp]] = None,
+    ticker: Optional[str] = None,
+    trading_days_only: bool = True,
+) -> None:
+    """
+    Print a formatted daily historical P&L report to the console.
+    """
+    df = daily_pnl_history(
+        horizon=horizon,
+        days=days,
+        start_date=start_date,
+        end_date=end_date,
+        ticker=ticker,
+        trading_days_only=trading_days_only,
+    )
+
+    is_single_ticker = ticker is not None
+    scope_name = f"Ticker: {ticker.upper()}" if is_single_ticker else "PORTFOLIO"
+
+    if df.empty:
+        header = "=" * 80
+        print(f"\n{header}")
+        print(f"  MacroScope -- Historical Daily P&L Report ({scope_name})")
+        print(f"  Generated: {_now_utc()}")
+        print(header)
+        print("  No executed orders or historical P&L records for this selection.")
+        print(header)
+        return
+
+    start_lbl = df.index[0]
+    end_lbl = df.index[-1]
+    count_days = len(df)
+    day_type = "trading days" if trading_days_only else "calendar days"
+
+    header = "=" * 116 if not is_single_ticker else "=" * 118
+    print(f"\n{header}")
+    print(f"  MacroScope -- Historical Daily P&L Report")
+    print(f"  Scope: {scope_name} | Horizon: {start_lbl} to {end_lbl} ({count_days} {day_type}) | Reference: Daily Close Prices")
+    print(f"  Generated: {_now_utc()}")
+    print(header)
+
+    if not is_single_ticker:
+        # Portfolio table header
+        print(
+            f"{'Date':<10}  "
+            f"{'Market Val ($)':>14}  "
+            f"{'Cost Basis ($)':>14}  "
+            f"{'Realised ($)':>12}  "
+            f"{'Unrealised ($)':>14}  "
+            f"{'Total P&L ($)':>13}  "
+            f"{'Daily P&L ($)':>13}  "
+            f"{'Daily %':>8}  "
+            f"{'Total %':>8}  "
+            f"{'Pos':>3}"
+        )
+        print("-" * len(header))
+
+        for dt_idx, row in df.iterrows():
+            r_sym = "+" if row["realised_pnl"] >= 0 else "-"
+            u_sym = "+" if row["unrealised_pnl"] >= 0 else "-"
+            t_sym = "+" if row["total_pnl"] >= 0 else "-"
+            d_sym = "+" if row["daily_pnl"] >= 0 else "-"
+            d_pct_sym = "+" if row["daily_return_pct"] >= 0 else "-"
+            t_pct_sym = "+" if row["total_pnl_pct"] >= 0 else "-"
+
+            print(
+                f"{dt_idx:<10}  "
+                f"{row['market_value']:>14,.2f}  "
+                f"{row['cost_basis']:>14,.2f}  "
+                f"{r_sym} {abs(row['realised_pnl']):>9,.2f}  "
+                f"{u_sym} {abs(row['unrealised_pnl']):>11,.2f}  "
+                f"{t_sym} {abs(row['total_pnl']):>10,.2f}  "
+                f"{d_sym} {abs(row['daily_pnl']):>10,.2f}  "
+                f"{d_pct_sym}{abs(row['daily_return_pct']):>6.2f}%  "
+                f"{t_pct_sym}{abs(row['total_pnl_pct']):>6.2f}%  "
+                f"{int(row['open_positions']):>3d}"
+            )
+
+    else:
+        # Single-ticker table header
+        print(
+            f"{'Date':<10}  "
+            f"{'Close ($)':>10}  "
+            f"{'Open Qty':>10}  "
+            f"{'Avg Cost ($)':>12}  "
+            f"{'Cost Basis ($)':>14}  "
+            f"{'Market Val ($)':>14}  "
+            f"{'Realised ($)':>12}  "
+            f"{'Unrealised ($)':>14}  "
+            f"{'Total P&L ($)':>13}  "
+            f"{'Daily P&L ($)':>13}  "
+            f"{'Total %':>8}"
+        )
+        print("-" * len(header))
+
+        for dt_idx, row in df.iterrows():
+            r_sym = "+" if row["realised_pnl"] >= 0 else "-"
+            u_sym = "+" if row["unrealised_pnl"] >= 0 else "-"
+            t_sym = "+" if row["total_pnl"] >= 0 else "-"
+            d_sym = "+" if row["daily_pnl"] >= 0 else "-"
+            t_pct_sym = "+" if row["total_pnl_pct"] >= 0 else "-"
+
+            print(
+                f"{dt_idx:<10}  "
+                f"{row['close']:>10,.2f}  "
+                f"{row['open_qty']:>10.4f}  "
+                f"{row['avg_cost']:>12,.2f}  "
+                f"{row['cost_basis']:>14,.2f}  "
+                f"{row['market_value']:>14,.2f}  "
+                f"{r_sym} {abs(row['realised_pnl']):>9,.2f}  "
+                f"{u_sym} {abs(row['unrealised_pnl']):>11,.2f}  "
+                f"{t_sym} {abs(row['total_pnl']):>10,.2f}  "
+                f"{d_sym} {abs(row['daily_pnl']):>10,.2f}  "
+                f"{t_pct_sym}{abs(row['total_pnl_pct']):>6.2f}%"
+            )
+
+    print(header)
+
+
+# ---------------------------------------------------------------------------
 # Script entry point (quick smoke test / demo)
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     db.init_all_tables()
     print_pnl_report()
+    print_daily_pnl_report(horizon="30d")
