@@ -169,6 +169,50 @@ def _ema_sma_seeded(prices: np.ndarray, period: int) -> np.ndarray:
     return ema
 
 
+def _resolve_price_data(
+    ticker: str = None,
+    close_prices: pd.Series = None,
+    data: pd.DataFrame = None,
+    period: str = "1y",
+    interval: str = "1d",
+) -> tuple:
+    """
+    Resolve and validate price data from ticker, close_prices, or data DataFrame.
+
+    Returns
+    -------
+    (df, close_series, index)
+    """
+    if data is None and close_prices is None:
+        if ticker is None:
+            raise ValueError("Must provide either 'ticker', 'close_prices', or 'data'.")
+        try:
+            data = fetch_ohlcv(ticker, period=period, interval=interval)
+        except Exception:
+            data = pd.DataFrame()
+
+        if data is None or data.empty:
+            db_data = pd_module.load(ticker)
+            if not db_data.empty:
+                data = db_data
+            else:
+                raise ValueError(f"No price data found for ticker '{ticker}'.")
+
+    if data is not None:
+        df = data.copy()
+        df.columns = [c.strip().title() for c in df.columns]
+        if "Close" not in df.columns:
+            raise ValueError("DataFrame 'data' must contain a 'Close' column.")
+        close = df["Close"]
+        index = df.index
+    else:
+        close = close_prices
+        index = close_prices.index
+        df = pd.DataFrame({"Close": close}, index=index)
+
+    return df, close, index
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # 1.1  DUAL EMA CROSSOVER
 # ═══════════════════════════════════════════════════════════════════════════
@@ -280,33 +324,10 @@ class DualEMACrossover:
         """
         import matplotlib.pyplot as plt
 
-        # 1. Resolve price series
-        if data is None and close_prices is None:
-            if ticker is None:
-                raise ValueError("Must provide either 'ticker', 'close_prices', or 'data'.")
-            try:
-                data = fetch_ohlcv(ticker, period=period, interval=interval)
-            except Exception:
-                data = pd.DataFrame()
+        df, close, index = _resolve_price_data(
+            ticker=ticker, close_prices=close_prices, data=data, period=period, interval=interval
+        )
 
-            if data is None or data.empty:
-                db_data = pd_module.load(ticker)
-                if not db_data.empty:
-                    data = db_data
-                else:
-                    raise ValueError(f"No price data found for ticker '{ticker}'.")
-
-        if data is not None:
-            col = "Close" if "Close" in data.columns else "close"
-            if col not in data.columns:
-                raise ValueError("DataFrame 'data' must contain a 'Close' or 'close' column.")
-            close = data[col]
-            index = data.index
-        else:
-            close = close_prices
-            index = close_prices.index
-
-        # 2. Run algorithm
         res = self.run(close)
         ema_short = res["ema_short"]
         ema_long = res["ema_long"]
@@ -450,6 +471,97 @@ class DonchianBreakout:
             "upper_channel": upper_entry,
             "lower_channel": lower_entry,
         }
+
+    def plot(
+        self,
+        ticker: str = None,
+        data: pd.DataFrame = None,
+        high_prices: pd.Series = None,
+        low_prices: pd.Series = None,
+        close_prices: pd.Series = None,
+        period: str = "1y",
+        interval: str = "1d",
+        show_signals: bool = True,
+        ax=None,
+    ):
+        """
+        Plot Close prices, Donchian upper/lower channels, and breakout signals.
+
+        Parameters
+        ----------
+        ticker : str, optional
+            Ticker symbol (e.g. 'AAPL').
+        data : pd.DataFrame, optional
+            OHLCV DataFrame containing High, Low, Close.
+        high_prices, low_prices, close_prices : pd.Series, optional
+            Explicit price series.
+        period : str, default '1y'
+            Lookback period for fetch_ohlcv.
+        interval : str, default '1d'
+            Bar interval.
+        show_signals : bool, default True
+            If True, overlays Breakout Long (+1), Short (-1), and Exit markers.
+        ax : matplotlib.axes.Axes, optional
+            Existing Matplotlib Axes to draw onto.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+        """
+        import matplotlib.pyplot as plt
+
+        if high_prices is not None and low_prices is not None and close_prices is not None:
+            high = high_prices
+            low = low_prices
+            close = close_prices
+            index = close.index
+        else:
+            df, close, index = _resolve_price_data(
+                ticker=ticker, close_prices=close_prices, data=data, period=period, interval=interval
+            )
+            high = df["High"] if "High" in df.columns else close
+            low = df["Low"] if "Low" in df.columns else close
+
+        res = self.run(high, low, close)
+        upper = res["upper_channel"]
+        lower = res["lower_channel"]
+        signals = res["signal"]
+
+        if ax is None:
+            fig, ax = plt.subplots(figsize=(12, 6))
+
+        ax.plot(index, close, label="Close", color="#2c3e50", alpha=0.6, linewidth=1.2)
+        ax.plot(index, upper, label=f"Upper Channel ({self.entry_period})", color="#27ae60", linestyle="--", linewidth=1.4)
+        ax.plot(index, lower, label=f"Lower Channel ({self.entry_period})", color="#c0392b", linestyle="--", linewidth=1.4)
+        ax.fill_between(index, lower, upper, color="#ecf0f1", alpha=0.45, label="Channel Envelope")
+
+        if show_signals:
+            sig = pd.Series(signals, index=index)
+            sig_prev = sig.shift(1).fillna(0)
+
+            buy_dates = index[(sig == 1) & (sig_prev != 1)]
+            short_dates = index[(sig == -1) & (sig_prev != -1)]
+            exit_dates = index[(sig == 0) & (sig_prev != 0)]
+
+            if len(buy_dates) > 0:
+                ax.scatter(buy_dates, close.loc[buy_dates], marker="^", color="#27ae60", s=100, label="Breakout Long (+1)", zorder=5)
+            if len(short_dates) > 0:
+                ax.scatter(short_dates, close.loc[short_dates], marker="v", color="#e74c3c", s=100, label="Breakout Short (-1)", zorder=5)
+            if len(exit_dates) > 0:
+                ax.scatter(exit_dates, close.loc[exit_dates], marker="x", color="#7f8c8d", s=60, label="Trailing Exit (Flat)", zorder=5)
+
+        title_prefix = f"{ticker} – " if ticker else ""
+        ax.set_title(
+            f"{title_prefix}Donchian Channel Breakout (Entry: {self.entry_period}, Exit: {self.exit_period})",
+            fontsize=13,
+            fontweight="bold",
+        )
+        ax.set_xlabel("Date", fontsize=11)
+        ax.set_ylabel("Price ($)", fontsize=11)
+        ax.grid(True, linestyle="--", alpha=0.5)
+        ax.legend(loc="best", framealpha=0.9)
+
+        return ax
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -605,6 +717,106 @@ class PairsTradingZScore:
             "adf_pvalue": round(adf_pvalue, 6),
         }
 
+    def plot(
+        self,
+        ticker_a: str = None,
+        ticker_b: str = None,
+        prices_a: pd.Series = None,
+        prices_b: pd.Series = None,
+        period: str = "2y",
+        interval: str = "1d",
+        ax=None,
+    ):
+        """
+        Plot Pairs Trading normalized prices, spread Z-score, and arbitrage bands.
+
+        Parameters
+        ----------
+        ticker_a : str, optional
+            Ticker for Asset A (dependent).
+        ticker_b : str, optional
+            Ticker for Asset B (independent).
+        prices_a, prices_b : pd.Series, optional
+            Explicit price series for assets A and B.
+        period : str, default '2y'
+            Lookback period (estimation_window + z_window needs >= 280 bars).
+        interval : str, default '1d'
+            Bar interval.
+        ax : tuple or list of Axes, optional
+            Existing (ax1, ax2) to draw onto.
+
+        Returns
+        -------
+        tuple of (matplotlib.axes.Axes, matplotlib.axes.Axes)
+        """
+        import matplotlib.pyplot as plt
+
+        if prices_a is None or prices_b is None:
+            if ticker_a is None or ticker_b is None:
+                raise ValueError("Must provide either ('ticker_a', 'ticker_b') or ('prices_a', 'prices_b').")
+            _, p_a, _ = _resolve_price_data(ticker=ticker_a, period=period, interval=interval)
+            _, p_b, _ = _resolve_price_data(ticker=ticker_b, period=period, interval=interval)
+            pair_df = pd.DataFrame({"a": p_a, "b": p_b}).dropna()
+            min_bars = self.estimation_window + self.z_window
+            if len(pair_df) < min_bars:
+                raise ValueError(
+                    f"Common bars ({len(pair_df)}) < minimum required ({min_bars})."
+                )
+            p_a = pair_df["a"]
+            p_b = pair_df["b"]
+            index = pair_df.index
+        else:
+            pair_df = pd.DataFrame({"a": prices_a, "b": prices_b}).dropna()
+            p_a = pair_df["a"]
+            p_b = pair_df["b"]
+            index = pair_df.index
+
+        res = self.run(p_a, p_b)
+        z = res["z_score"]
+        beta = res["beta"]
+        adf_p = res["adf_pvalue"]
+
+        if ax is None:
+            fig, (ax1, ax2) = plt.subplots(
+                2, 1, figsize=(12, 8), sharex=True, gridspec_kw={"height_ratios": [1, 1.2]}
+            )
+        else:
+            ax1, ax2 = ax[0], ax[1]
+
+        # Top panel: Normalized Prices
+        norm_a = p_a / p_a.iloc[0] * 100
+        norm_b = p_b / p_b.iloc[0] * 100
+        name_a = ticker_a or "Asset A"
+        name_b = ticker_b or "Asset B"
+        ax1.plot(index, norm_a, label=f"{name_a} (Base 100)", color="#2980b9", linewidth=1.4)
+        ax1.plot(index, norm_b, label=f"{name_b} (Base 100)", color="#8e44ad", linewidth=1.4)
+        ax1.set_title(f"Pairs Trading: {name_a} vs {name_b}", fontsize=13, fontweight="bold")
+        ax1.set_ylabel("Norm. Price", fontsize=10)
+        ax1.grid(True, linestyle="--", alpha=0.5)
+        ax1.legend(loc="upper left")
+
+        # Bottom panel: Z-Score & Bands
+        ax2.plot(index, z, label="Spread Z-Score", color="#2c3e50", linewidth=1.3)
+        ax2.axhline(self.entry_threshold, color="#c0392b", linestyle="--", linewidth=1.2, label=f"+{self.entry_threshold} Entry (Short A / Long B)")
+        ax2.axhline(-self.entry_threshold, color="#27ae60", linestyle="--", linewidth=1.2, label=f"-{self.entry_threshold} Entry (Long A / Short B)")
+        ax2.axhline(self.exit_threshold, color="#7f8c8d", linestyle=":", linewidth=1.2, label=f"Exit ({self.exit_threshold})")
+        ax2.fill_between(index, self.entry_threshold, np.maximum(z, self.entry_threshold), color="#e74c3c", alpha=0.25)
+        ax2.fill_between(index, -self.entry_threshold, np.minimum(z, -self.entry_threshold), color="#2ecc71", alpha=0.25)
+
+        valid_beta = beta[~np.isnan(beta)]
+        last_beta = valid_beta[-1] if len(valid_beta) > 0 else 0.0
+        stat_status = "Stationary (Active)" if adf_p <= 0.05 else "Non-Stationary (Halted)"
+        ax2.set_title(
+            f"Spread Z-Score | Rolling Hedge Ratio β={last_beta:.3f} | ADF p-value={adf_p:.4f} [{stat_status}]",
+            fontsize=11,
+        )
+        ax2.set_xlabel("Date", fontsize=11)
+        ax2.set_ylabel("Z-Score", fontsize=11)
+        ax2.grid(True, linestyle="--", alpha=0.5)
+        ax2.legend(loc="upper left", fontsize=9)
+
+        return ax1, ax2
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 2.2  BOLLINGER BAND VOLATILITY MEAN-REVERSION
@@ -686,6 +898,89 @@ class BollingerBands:
             "upper_band": upper,
             "lower_band": lower,
         }
+
+    def plot(
+        self,
+        ticker: str = None,
+        close_prices: pd.Series = None,
+        data: pd.DataFrame = None,
+        period: str = "1y",
+        interval: str = "1d",
+        show_signals: bool = True,
+        ax=None,
+    ):
+        """
+        Plot Close prices, Bollinger Bands (SMA +/- K*std), and mean-reversion signals.
+
+        Parameters
+        ----------
+        ticker : str, optional
+            Ticker symbol (e.g. 'AAPL').
+        close_prices : pd.Series, optional
+            Direct Series of closing prices with DatetimeIndex.
+        data : pd.DataFrame, optional
+            OHLCV DataFrame containing a 'Close' column.
+        period : str, default '1y'
+            Lookback period for fetch_ohlcv.
+        interval : str, default '1d'
+            Bar interval.
+        show_signals : bool, default True
+            If True, overlays Long (+1), Short (-1), and Mean Exit (0) markers.
+        ax : matplotlib.axes.Axes, optional
+            Existing Matplotlib Axes to draw onto.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+        """
+        import matplotlib.pyplot as plt
+
+        df, close, index = _resolve_price_data(
+            ticker=ticker, close_prices=close_prices, data=data, period=period, interval=interval
+        )
+
+        res = self.run(close)
+        middle = res["middle_band"]
+        upper = res["upper_band"]
+        lower = res["lower_band"]
+        signals = res["signal"]
+
+        if ax is None:
+            fig, ax = plt.subplots(figsize=(12, 6))
+
+        ax.plot(index, close, label="Close", color="#2c3e50", alpha=0.6, linewidth=1.2)
+        ax.plot(index, middle, label=f"SMA ({self.period})", color="#f39c12", linestyle=":", linewidth=1.5)
+        ax.plot(index, upper, label=f"Upper Band (+{self.num_std}σ)", color="#8e44ad", linewidth=1.3)
+        ax.plot(index, lower, label=f"Lower Band (-{self.num_std}σ)", color="#8e44ad", linewidth=1.3)
+        ax.fill_between(index, lower, upper, color="#9b59b6", alpha=0.10, label="Bollinger Envelope")
+
+        if show_signals:
+            sig = pd.Series(signals, index=index)
+            sig_prev = sig.shift(1).fillna(0)
+
+            buy_dates = index[(sig == 1) & (sig_prev != 1)]
+            short_dates = index[(sig == -1) & (sig_prev != -1)]
+            exit_dates = index[(sig == 0) & (sig_prev != 0)]
+
+            if len(buy_dates) > 0:
+                ax.scatter(buy_dates, close.loc[buy_dates], marker="^", color="#27ae60", s=100, label="Long Entry (Oversold)", zorder=5)
+            if len(short_dates) > 0:
+                ax.scatter(short_dates, close.loc[short_dates], marker="v", color="#e74c3c", s=100, label="Short Entry (Overbought)", zorder=5)
+            if len(exit_dates) > 0:
+                ax.scatter(exit_dates, close.loc[exit_dates], marker="o", color="#f39c12", s=50, label="Mean Exit (SMA)", zorder=5)
+
+        title_prefix = f"{ticker} – " if ticker else ""
+        ax.set_title(
+            f"{title_prefix}Bollinger Bands Mean-Reversion ({self.period}, {self.num_std}σ)",
+            fontsize=13,
+            fontweight="bold",
+        )
+        ax.set_xlabel("Date", fontsize=11)
+        ax.set_ylabel("Price ($)", fontsize=11)
+        ax.grid(True, linestyle="--", alpha=0.5)
+        ax.legend(loc="best", framealpha=0.9)
+
+        return ax
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -816,6 +1111,123 @@ class ARIMAGARCHModel:
             "target_position_size": round(capped_size, 6),
             "converged": converged,
         }
+
+    def plot(
+        self,
+        ticker: str = None,
+        close_prices: pd.Series = None,
+        data: pd.DataFrame = None,
+        period: str = "3y",
+        interval: str = "1d",
+        ax=None,
+    ):
+        """
+        Plot ARIMA conditional mean forecast and GARCH dynamic volatility envelope.
+
+        Parameters
+        ----------
+        ticker : str, optional
+            Ticker symbol (e.g. 'AAPL'). Needs >= fit_window + 1 bars (default 501).
+        close_prices : pd.Series, optional
+            Direct Series of closing prices with DatetimeIndex.
+        data : pd.DataFrame, optional
+            OHLCV DataFrame containing a 'Close' column.
+        period : str, default '3y'
+            Lookback period for fetch_ohlcv.
+        interval : str, default '1d'
+            Bar interval.
+        ax : tuple or list of Axes, optional
+            Existing (ax1, ax2) to draw onto.
+
+        Returns
+        -------
+        tuple of (matplotlib.axes.Axes, matplotlib.axes.Axes)
+        """
+        import matplotlib.pyplot as plt
+
+        df, close, index = _resolve_price_data(
+            ticker=ticker, close_prices=close_prices, data=data, period=period, interval=interval
+        )
+
+        res = self.run(close)
+        forecast_return = res["forecast_return"]
+        forecast_vol = res["forecast_volatility"]
+        target_size = res["target_position_size"]
+        converged = res["converged"]
+
+        # Trailing window of prices & log returns
+        w_prices = close.iloc[-(self.fit_window + 1):]
+        w_index = close.index[-(self.fit_window + 1):]
+        ret_index = w_index[1:]
+        log_ret = np.diff(np.log(w_prices.to_numpy(dtype=float)))
+
+        if ax is None:
+            fig, (ax1, ax2) = plt.subplots(
+                2, 1, figsize=(12, 8), gridspec_kw={"height_ratios": [1.2, 1]}
+            )
+        else:
+            ax1, ax2 = ax[0], ax[1]
+
+        # Top panel: Historical Price & 1-Step Projected Interval
+        ax1.plot(w_index, w_prices, label="Close Price", color="#2c3e50", linewidth=1.3)
+        p_last = w_prices.iloc[-1]
+        p_fc = p_last * np.exp(forecast_return)
+        p_up = p_last * np.exp(forecast_return + 1.96 * forecast_vol)
+        p_dn = p_last * np.exp(forecast_return - 1.96 * forecast_vol)
+
+        time_delta = w_index[-1] - w_index[-2]
+        fc_time = w_index[-1] + time_delta
+
+        ax1.errorbar(
+            [fc_time],
+            [p_fc],
+            yerr=[[max(0.0, p_fc - p_dn)], [max(0.0, p_up - p_fc)]],
+            fmt="o",
+            color="#e74c3c",
+            ecolor="#e74c3c",
+            elinewidth=2.5,
+            capsize=6,
+            label=f"1-Step Forecast (${p_fc:.2f} ±1.96σ)",
+            zorder=6,
+        )
+
+        info_box = (
+            f"1-Step Return: {forecast_return:+.3%}\n"
+            f"1-Step Vol (σ): {forecast_vol:.3%}\n"
+            f"Position Size: {target_size:+.2f}x (Cap: {self.max_leverage}x)\n"
+            f"MLE Converged: {converged}"
+        )
+        ax1.text(
+            0.02,
+            0.95,
+            info_box,
+            transform=ax1.transAxes,
+            verticalalignment="top",
+            fontsize=9.5,
+            bbox=dict(boxstyle="round,pad=0.5", facecolor="#f8f9fa", edgecolor="#bdc3c7", alpha=0.9),
+        )
+
+        title_prefix = f"{ticker} – " if ticker else ""
+        ax1.set_title(
+            f"{title_prefix}ARIMA{self.arima_order} - GARCH{self.garch_order} Volatility-Adjusted Model (Window: {self.fit_window})",
+            fontsize=13,
+            fontweight="bold",
+        )
+        ax1.set_ylabel("Price ($)", fontsize=11)
+        ax1.grid(True, linestyle="--", alpha=0.5)
+        ax1.legend(loc="upper right")
+
+        # Bottom panel: Log Returns & Trailing Volatility Envelope
+        ax2.plot(ret_index, log_ret, label="Log Returns", color="#7f8c8d", alpha=0.5, linewidth=1.0)
+        rolling_std = pd.Series(log_ret, index=ret_index).ewm(span=30).std()
+        ax2.plot(ret_index, 1.96 * rolling_std, label="±1.96σ Volatility Band", color="#e67e22", linestyle="--", linewidth=1.3)
+        ax2.plot(ret_index, -1.96 * rolling_std, color="#e67e22", linestyle="--", linewidth=1.3)
+        ax2.set_xlabel("Date", fontsize=11)
+        ax2.set_ylabel("Log Return", fontsize=11)
+        ax2.grid(True, linestyle="--", alpha=0.5)
+        ax2.legend(loc="lower left", fontsize=9)
+
+        return ax1, ax2
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -981,6 +1393,8 @@ class RandomForestSignal:
             n_jobs=-1,
         )
         rf.fit(X_train_scaled, y_train)
+        self.feature_importances_ = rf.feature_importances_
+        self.last_model_ = rf
 
         # Predict probability
         proba = rf.predict_proba(X_pred)
@@ -1004,6 +1418,130 @@ class RandomForestSignal:
             "probability_up": round(prob_up, 4),
             "signal": signal,
         }
+
+    def plot(
+        self,
+        ticker: str = None,
+        data: pd.DataFrame = None,
+        period: str = "3y",
+        interval: str = "1d",
+        ax=None,
+    ):
+        """
+        Plot Random Forest momentum prediction and feature importance breakdown.
+
+        Parameters
+        ----------
+        ticker : str, optional
+            Ticker symbol (e.g. 'AAPL'). Needs >= train_window + k + 20 bars (default 1025).
+        data : pd.DataFrame, optional
+            OHLCV DataFrame containing Open, High, Low, Close, Volume.
+        period : str, default '3y'
+            Lookback period for fetch_ohlcv.
+        interval : str, default '1d'
+            Bar interval.
+        ax : tuple or list of Axes, optional
+            Existing (ax1, ax2) to draw onto.
+
+        Returns
+        -------
+        tuple of (matplotlib.axes.Axes, matplotlib.axes.Axes)
+        """
+        import matplotlib.pyplot as plt
+
+        df, close, index = _resolve_price_data(
+            ticker=ticker, data=data, period=period, interval=interval
+        )
+        # Ensure OHLCV columns exist
+        for col in ["Open", "High", "Low", "Close", "Volume"]:
+            if col not in df.columns:
+                if col in ["Open", "High", "Low"]:
+                    df[col] = df["Close"]
+                elif col == "Volume":
+                    df["Volume"] = 1.0
+
+        res = self.run(df)
+        prob_up = res["probability_up"]
+        signal = res["signal"]
+
+        # Trailing 150 bars for clear visual
+        view_bars = min(150, len(close))
+        v_close = close.iloc[-view_bars:]
+        v_index = index[-view_bars:]
+
+        if ax is None:
+            fig, (ax1, ax2) = plt.subplots(
+                2, 1, figsize=(12, 7.5), gridspec_kw={"height_ratios": [1.2, 1]}
+            )
+        else:
+            ax1, ax2 = ax[0], ax[1]
+
+        # Top panel: Recent price action and prediction banner
+        ax1.plot(v_index, v_close, label="Close Price", color="#2c3e50", linewidth=1.5)
+
+        sig_label = "BUY (+1)" if signal == 1 else ("SELL (-1)" if signal == -1 else "NEUTRAL (0)")
+        sig_color = "#27ae60" if signal == 1 else ("#e74c3c" if signal == -1 else "#7f8c8d")
+
+        info_box = (
+            f"Prediction: {sig_label}\n"
+            f"P(Up): {prob_up:.1%} (Threshold τ: {self.tau:.0%})\n"
+            f"Horizon: {self.k} bars | Trees: {self.n_trees}\n"
+            f"Train Window: {self.train_window} bars"
+        )
+        ax1.text(
+            0.02,
+            0.95,
+            info_box,
+            transform=ax1.transAxes,
+            verticalalignment="top",
+            fontsize=9.5,
+            bbox=dict(boxstyle="round,pad=0.5", facecolor=sig_color, alpha=0.15, edgecolor=sig_color),
+        )
+
+        title_prefix = f"{ticker} – " if ticker else ""
+        ax1.set_title(
+            f"{title_prefix}Random Forest Directional Classifier ({self.k}-bar Horizon)",
+            fontsize=13,
+            fontweight="bold",
+        )
+        ax1.set_ylabel("Price ($)", fontsize=11)
+        ax1.grid(True, linestyle="--", alpha=0.5)
+        ax1.legend(loc="upper right")
+
+        # Bottom panel: Feature Importances
+        feature_labels = [
+            "1-bar Return (f1)",
+            f"{self.k}-bar Momentum (f2)",
+            "Normalized Range (f3)",
+            "Volume Ratio (f4)",
+            "20-bar Price Z-Score (f5)",
+        ]
+        importances = getattr(self, "feature_importances_", None)
+        if importances is None:
+            importances = [0.2, 0.2, 0.2, 0.2, 0.2]
+
+        y_pos = np.arange(len(feature_labels))
+        bars = ax2.barh(y_pos, importances, align="center", color="#16a085", alpha=0.85, edgecolor="#117a65")
+        ax2.set_yticks(y_pos)
+        ax2.set_yticklabels(feature_labels, fontsize=10)
+        ax2.invert_yaxis()  # top-down
+        ax2.set_xlabel("Relative Importance", fontsize=11)
+        ax2.set_title("Random Forest Feature Importances (Gini)", fontsize=11, fontweight="bold")
+        ax2.grid(True, linestyle="--", alpha=0.5, axis="x")
+
+        for bar in bars:
+            width = bar.get_width()
+            ax2.text(
+                width + 0.005,
+                bar.get_y() + bar.get_height() / 2,
+                f"{width:.1%}",
+                va="center",
+                fontsize=9.5,
+                color="#2c3e50",
+            )
+        ax2.set_xlim(0, max(importances) * 1.25 if max(importances) > 0 else 1.0)
+
+        return ax1, ax2
 
 
 # ═══════════════════════════════════════════════════════════════════════════
