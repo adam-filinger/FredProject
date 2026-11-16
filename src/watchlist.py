@@ -6,6 +6,9 @@ Public API
 add(ticker, name=None, currency='USD') -> None
 remove(ticker) -> None
 get_all() -> pd.DataFrame
+correlation(ticker=None, **kwargs) -> pd.DataFrame
+print_correlation_report(ticker=None, **kwargs) -> None
+
 """
 
 import yfinance as yf
@@ -89,3 +92,27 @@ def get_all() -> pd.DataFrame:
     )
     conn.close()
     return df
+
+
+def correlation(ticker: str | None = None, **kwargs):
+    """
+    Convenience function for portfolio correlation analysis.
+
+    If `ticker` is given, returns correlations of that ticker against the rest
+    of the watchlist. If `ticker` is None, returns the full correlation matrix.
+    Delegates to `portfolio.py`.
+    """
+    import portfolio
+    if ticker:
+        return portfolio.ticker_correlations(ticker, **kwargs)
+    return portfolio.correlation_matrix(**kwargs)
+
+
+def print_correlation_report(ticker: str | None = None, **kwargs) -> None:
+    """
+    Convenience function to print correlation and diversification report.
+    Delegates to `portfolio.print_correlation_report`.
+    """
+    import portfolio
+    portfolio.print_correlation_report(target_ticker=ticker, **kwargs)
+

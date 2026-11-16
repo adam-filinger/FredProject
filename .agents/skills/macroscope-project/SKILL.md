@@ -46,6 +46,7 @@ FredProject/
 │   ├── integration.py     ← Pipeline orchestrator (run all)
 │   ├── trades.py          ← Executed orders ledger & FIFO P&L calculator
 │   ├── execution.py       ← Automated trade execution (fixed budget or self-funding)
+│   ├── portfolio.py       ← Portfolio correlation, pairwise rankings & diversification
 │   └── _old/              ← Archived FRED/Streamlit files (not in use)
 │       ├── app.py
 │       ├── charts.py
@@ -133,6 +134,8 @@ See `src/db.py` for the full column list grouped by category.
 | `add` | `(ticker, name=None, currency='USD')` | Auto-fetches name from yfinance |
 | `remove` | `(ticker)` | Cascades — deletes price_data + stock_financials rows too |
 | `get_all` | `() → pd.DataFrame` | Columns: ID, ticker, name, currency, last_updated |
+| `correlation` | `(ticker=None, **kwargs) → pd.DataFrame` | Convenience wrapper for `portfolio.py` correlation |
+| `print_correlation_report` | `(ticker=None, **kwargs)` | Convenience wrapper for `portfolio.print_correlation_report` |
 
 ### `price_data.py`
 | Function | Signature | Notes |
@@ -231,6 +234,20 @@ Auto-detection: if `composite_score` column exists → ensemble report; otherwis
 | Function | Signature | Notes |
 |----------|-----------|-------|
 | `execute_trades` | `(signals=None, budget=10_000.0, sell_fraction=0.5, fee=0.0, verbose=True) → dict` | Executes trades from signals. If `budget=0`, sells first and redistributes freed funds to BUYs. |
+
+### `portfolio.py`
+| Function | Signature | Notes |
+|----------|-----------|-------|
+| `load_price_matrix` | `(tickers=None, resample='1D', start_date=None, end_date=None) → pd.DataFrame` | Aligns prices across tickers and exchanges; resamples to daily |
+| `compute_returns` | `(price_df, method='simple') → pd.DataFrame` | Computes simple or log percentage returns |
+| `correlation_matrix` | `(tickers=None, method='pearson', resample='1D', ...) → pd.DataFrame` | NxN return correlation matrix for watchlist or subset |
+| `ticker_correlations` | `(ticker, tickers=None, method='pearson', resample='1D') → pd.DataFrame` | Ranked correlations of one target ticker vs all universe assets |
+| `top_correlated_pairs` | `(tickers=None, n=10, method='pearson', resample='1D') → pd.DataFrame` | Highest correlated pairs (cluster/redundancy risk) |
+| `least_correlated_pairs` | `(tickers=None, n=10, method='pearson', resample='1D') → pd.DataFrame` | Lowest/negative correlated pairs (diversification/hedging) |
+| `rolling_correlation` | `(ticker_a, ticker_b, window=60, resample='1D') → pd.Series` | Rolling correlation time series between two assets |
+| `portfolio_diversification_metrics` | `(tickers=None, resample='1D') → dict` | Mean/median correlation, min/max pairs, diversification score |
+| `print_correlation_report` | `(tickers=None, target_ticker=None, top_n=5, resample='1D')` | Formatted console report for portfolio or single ticker |
+
 
 
 ---
@@ -342,6 +359,30 @@ import execution
 # Budget=0: executes SELLs first, then redistributes freed cash to BUY signals
 execution.execute_trades(budget=0)
 ```
+
+### Running portfolio correlation & diversification analysis
+```python
+import portfolio
+# Full watchlist correlation report & diversification metrics
+portfolio.print_correlation_report()
+
+# Single-ticker correlation profile (e.g. NVDA vs all watchlist stocks)
+portfolio.print_correlation_report(target_ticker="NVDA")
+
+# Programmatic access:
+corr_matrix = portfolio.correlation_matrix()
+top_hedges  = portfolio.least_correlated_pairs(n=5)
+nvda_peers  = portfolio.ticker_correlations("NVDA")
+```
+
+### Quick access via watchlist
+```python
+import watchlist
+# Convenience delegation to portfolio.py
+watchlist.print_correlation_report()
+watchlist.print_correlation_report(ticker="NVDA")
+```
+
 
 ---
 
