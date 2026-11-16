@@ -244,6 +244,126 @@ class DualEMACrossover:
             "ema_long": ema_long,
         }
 
+    def plot(
+        self,
+        ticker: str = None,
+        close_prices: pd.Series = None,
+        data: pd.DataFrame = None,
+        period: str = "1y",
+        interval: str = "1d",
+        show_signals: bool = True,
+        ax=None,
+    ):
+        """
+        Plot Close prices, short & long EMAs, and crossover signals.
+
+        Parameters
+        ----------
+        ticker : str, optional
+            Ticker symbol (e.g. 'AAPL'). Will fetch via fetch_ohlcv() or local DB.
+        close_prices : pd.Series, optional
+            Direct Series of closing prices with DatetimeIndex.
+        data : pd.DataFrame, optional
+            OHLCV DataFrame containing a 'Close' or 'close' column.
+        period : str, default '1y'
+            Lookback period for fetch_ohlcv (e.g. '6mo', '1y', '2y').
+        interval : str, default '1d'
+            Bar interval (e.g. '1d', '1h').
+        show_signals : bool, default True
+            If True, overlays Buy (+1) and Sell (-1) crossover entry markers.
+        ax : matplotlib.axes.Axes, optional
+            Existing Matplotlib Axes to draw onto. If None, creates a new figure.
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+        """
+        import matplotlib.pyplot as plt
+
+        # 1. Resolve price series
+        if data is None and close_prices is None:
+            if ticker is None:
+                raise ValueError("Must provide either 'ticker', 'close_prices', or 'data'.")
+            try:
+                data = fetch_ohlcv(ticker, period=period, interval=interval)
+            except Exception:
+                data = pd.DataFrame()
+
+            if data is None or data.empty:
+                db_data = pd_module.load(ticker)
+                if not db_data.empty:
+                    data = db_data
+                else:
+                    raise ValueError(f"No price data found for ticker '{ticker}'.")
+
+        if data is not None:
+            col = "Close" if "Close" in data.columns else "close"
+            if col not in data.columns:
+                raise ValueError("DataFrame 'data' must contain a 'Close' or 'close' column.")
+            close = data[col]
+            index = data.index
+        else:
+            close = close_prices
+            index = close_prices.index
+
+        # 2. Run algorithm
+        res = self.run(close)
+        ema_short = res["ema_short"]
+        ema_long = res["ema_long"]
+        signals = res["signal"]
+
+        # 3. Create plot
+        if ax is None:
+            fig, ax = plt.subplots(figsize=(12, 6))
+
+        ax.plot(index, close, label="Close", color="#2c3e50", alpha=0.55, linewidth=1.2)
+        ax.plot(index, ema_short, label=f"EMA {self.short_period} (Fast)", color="#e67e22", linewidth=1.6)
+        ax.plot(index, ema_long, label=f"EMA {self.long_period} (Slow)", color="#2980b9", linewidth=1.6)
+
+        # 4. Optional signals overlay
+        if show_signals:
+            sig = pd.Series(signals, index=index)
+            sig_prev = sig.shift(1).fillna(0)
+            buy_mask = (sig == 1) & (sig_prev != 1)
+            sell_mask = (sig == -1) & (sig_prev != -1)
+
+            buy_dates = index[buy_mask]
+            sell_dates = index[sell_mask]
+
+            if len(buy_dates) > 0:
+                ax.scatter(
+                    buy_dates,
+                    close.loc[buy_dates],
+                    marker="^",
+                    color="#27ae60",
+                    s=100,
+                    label="Buy Signal (Bullish Cross)",
+                    zorder=5,
+                )
+            if len(sell_dates) > 0:
+                ax.scatter(
+                    sell_dates,
+                    close.loc[sell_dates],
+                    marker="v",
+                    color="#e74c3c",
+                    s=100,
+                    label="Sell Signal (Bearish Cross)",
+                    zorder=5,
+                )
+
+        title_prefix = f"{ticker} – " if ticker else ""
+        ax.set_title(
+            f"{title_prefix}Dual EMA Crossover ({self.short_period} / {self.long_period})",
+            fontsize=13,
+            fontweight="bold",
+        )
+        ax.set_xlabel("Date", fontsize=11)
+        ax.set_ylabel("Price ($)", fontsize=11)
+        ax.grid(True, linestyle="--", alpha=0.5)
+        ax.legend(loc="best", framealpha=0.9)
+
+        return ax
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 # 1.2  DONCHIAN CHANNEL VOLATILITY BREAKOUT
