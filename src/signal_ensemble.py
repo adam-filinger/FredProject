@@ -299,7 +299,7 @@ class EnsembleSignalPipeline:
         if ohlcv.empty or len(ohlcv) < 30:
             return self._no_data_result(ticker, error="Insufficient OHLCV data")
 
-        close = ohlcv["Close"]
+        close = ohlcv.get("Close")
         high = ohlcv.get("High")
         low = ohlcv.get("Low")
 
