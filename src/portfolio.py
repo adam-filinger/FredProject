@@ -65,6 +65,7 @@ def load_price_matrix(
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     min_obs: int = 10,
+    refresh: bool = True,
 ) -> pd.DataFrame:
     """
     Build an aligned price DataFrame with UTC timestamps as index and tickers as columns.
@@ -82,10 +83,14 @@ def load_price_matrix(
         Filter end date 'YYYY-MM-DD'.
     min_obs : int
         Minimum number of non-null observations required to include a ticker.
+    refresh : bool
+        If True (default), stale prices are updated from yfinance first.
     """
     resolved = _resolve_tickers(tickers)
     if not resolved:
         return pd.DataFrame()
+    if refresh:
+        price_data.ensure_fresh(resolved)
 
     series_dict = {}
     for ticker in resolved:

@@ -143,7 +143,10 @@ See `src/db.py` for the full column list grouped by category.
 |----------|-----------|-------|
 | `update_all` | `()` | Incremental for all watchlist stocks |
 | `download_and_save` | `(ticker, stock_id) → int` | Returns rows inserted |
+| `ensure_fresh` | `(tickers=None, max_age_hours=2.0, force=False, verbose=False) → list` | Refreshes only stale tickers (last candle older than threshold); max 1 attempt/ticker/10 min per session; errors are warnings, never raised |
 | `load` | `(ticker) → pd.DataFrame` | index=UTC datetime, col='close' (float dollars) |
+
+**Auto-refresh**: `trades.pnl_all`/`print_pnl_report`/`daily_pnl_history`/`print_daily_pnl_report`, `portfolio.load_price_matrix` (and all correlation functions) and `risk_indicators.*` call `price_data.ensure_fresh()` first. Pass `refresh=False` to skip.
 
 **Incremental strategy**: fetches from `MAX(time)` date onwards; uses `INSERT OR IGNORE` for overlap safety.
 

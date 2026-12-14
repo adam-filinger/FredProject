@@ -355,7 +355,7 @@ def pnl_by_ticker() -> pd.DataFrame:
     return df
 
 
-def pnl_all(use_live_prices: bool = True) -> pd.DataFrame:
+def pnl_all(use_live_prices: bool = True, refresh: bool = True) -> pd.DataFrame:
     """
     Full portfolio P&L: realised + unrealised (mark-to-market).
 
@@ -403,6 +403,9 @@ def pnl_all(use_live_prices: bool = True) -> pd.DataFrame:
     # Lazily import price_data to avoid circular imports
     import price_data as pd_module
 
+    if refresh:
+        pd_module.ensure_fresh(list(summary.index))
+
     current_prices = {}
     for ticker in summary.index:
         try:
@@ -444,7 +447,7 @@ def pnl_all(use_live_prices: bool = True) -> pd.DataFrame:
 # Console report
 # ---------------------------------------------------------------------------
 
-def print_pnl_report(use_live_prices: bool = True) -> None:
+def print_pnl_report(use_live_prices: bool = True, refresh: bool = True) -> None:
     """
     Print a formatted P&L report to the console.
 
@@ -452,7 +455,7 @@ def print_pnl_report(use_live_prices: bool = True) -> None:
     ----------
     use_live_prices : mark-to-market unrealised P&L if True
     """
-    df = pnl_all(use_live_prices=use_live_prices)
+    df = pnl_all(use_live_prices=use_live_prices, refresh=refresh)
 
     header = "=" * 70
     print(f"\n{header}")
@@ -622,6 +625,7 @@ def daily_pnl_history(
     end_date: Optional[Union[str, date, datetime, pd.Timestamp]] = None,
     ticker: Optional[str] = None,
     trading_days_only: bool = True,
+    refresh: bool = True,
 ) -> pd.DataFrame:
     """
     Compute daily historical portfolio or single-stock P&L using closing prices as reference.
@@ -700,6 +704,9 @@ def daily_pnl_history(
 
     # Load daily closing prices from price_data
     import price_data as pd_module
+
+    if refresh:
+        pd_module.ensure_fresh(list(all_orders["ticker"].unique()))
 
     daily_closes: Dict[str, pd.Series] = {}
     unique_tickers = all_orders["ticker"].unique()
@@ -889,6 +896,7 @@ def print_daily_pnl_report(
     end_date: Optional[Union[str, date, datetime, pd.Timestamp]] = None,
     ticker: Optional[str] = None,
     trading_days_only: bool = True,
+    refresh: bool = True,
 ) -> None:
     """
     Print a formatted daily historical P&L report to the console.
@@ -900,6 +908,7 @@ def print_daily_pnl_report(
         end_date=end_date,
         ticker=ticker,
         trading_days_only=trading_days_only,
+        refresh=refresh,
     )
 
     is_single_ticker = ticker is not None

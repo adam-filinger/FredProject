@@ -104,6 +104,7 @@ def beta(
     method: str = "simple",
     min_obs: int = 30,
     benchmark_prices: Optional[pd.Series] = None,
+    refresh: bool = True,
 ) -> dict:
     """
     Compute the beta of ``ticker`` relative to ``benchmark``.
@@ -126,6 +127,8 @@ def beta(
         Minimum overlapping observations required.
     benchmark_prices : pd.Series, optional
         Pre-loaded benchmark closes (avoids re-downloading in batch calls).
+    refresh : bool
+        If True (default), stale stored prices are updated first.
 
     Returns
     -------
@@ -133,6 +136,8 @@ def beta(
     correlation, n_obs, start, end.
     """
     ticker = ticker.upper().strip()
+    if refresh:
+        price_data.ensure_fresh([ticker])
     df = price_data.load(ticker)
     if df.empty or "close" not in df.columns:
         raise ValueError(f"No price data for '{ticker}'.")
@@ -193,11 +198,12 @@ def watchlist_betas(
     resolved = portfolio._resolve_tickers(tickers)
     if not resolved:
         return pd.DataFrame()
+    price_data.ensure_fresh(resolved)
     bench_px = load_benchmark(benchmark, kwargs.get("start_date"), kwargs.get("end_date"))
     rows = []
     for t in resolved:
         try:
-            rows.append(beta(t, benchmark, benchmark_prices=bench_px, **kwargs))
+            rows.append(beta(t, benchmark, benchmark_prices=bench_px, refresh=False, **kwargs))
         except Exception as exc:
             print(f"  [risk_indicators] skipping {t}: {exc}")
     if not rows:
@@ -231,12 +237,13 @@ def portfolio_beta(
     if open_pos.empty:
         raise ValueError("No open positions.")
 
+    price_data.ensure_fresh(list(open_pos.index))
     bench_px = load_benchmark(benchmark, start_date, end_date)
     rows = []
     for t, r in open_pos.iterrows():
         try:
             res = beta(t, benchmark, start_date, end_date, window, method, min_obs,
-                       benchmark_prices=bench_px)
+                       benchmark_prices=bench_px, refresh=False)
             last = float(price_data.load(t)["close"].iloc[-1])
         except Exception as exc:
             print(f"  [risk_indicators] skipping {t}: {exc}")
