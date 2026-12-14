@@ -47,6 +47,7 @@ FredProject/
 │   ├── trades.py          ← Executed orders ledger & FIFO P&L calculator
 │   ├── execution.py       ← Automated trade execution (fixed budget or self-funding)
 │   ├── portfolio.py       ← Portfolio correlation, pairwise rankings & diversification
+│   ├── risk_indicators.py ← Risk algorithms (currently: Beta vs benchmark)
 │   └── _old/              ← Archived FRED/Streamlit files (not in use)
 │       ├── app.py
 │       ├── charts.py
@@ -248,7 +249,16 @@ Auto-detection: if `composite_score` column exists → ensemble report; otherwis
 | `portfolio_diversification_metrics` | `(tickers=None, resample='1D') → dict` | Mean/median correlation, min/max pairs, diversification score |
 | `print_correlation_report` | `(tickers=None, target_ticker=None, top_n=5, resample='1D')` | Formatted console report for portfolio or single ticker |
 
+### `risk_indicators.py`
+| Function | Signature | Notes |
+|----------|-----------|-------|
+| `load_benchmark` | `(benchmark='^GSPC', start_date=None, end_date=None) → pd.Series` | Daily closes from yfinance (network) |
+| `beta` | `(ticker, benchmark='^GSPC', start_date=None, end_date=None, window=None, method='simple', min_obs=30) → dict` | Cov(r_s, r_b)/Var(r_b); also correlation, n_obs |
+| `watchlist_betas` | `(tickers=None, benchmark='^GSPC', **kw) → pd.DataFrame` | Beta per watchlist stock |
+| `portfolio_beta` | `(benchmark='^GSPC', ...) → dict` | Market-value-weighted beta of open positions in `trades` |
+| `print_beta_report` | `(benchmark='^GSPC', ...)` | Console report |
 
+Benchmark is any yfinance symbol (default S&P 500 `^GSPC`). Stock and benchmark closes are aligned on calendar date.
 
 ---
 
