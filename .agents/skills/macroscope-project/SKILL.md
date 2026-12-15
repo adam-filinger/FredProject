@@ -261,6 +261,14 @@ Auto-detection: if `composite_score` column exists → ensemble report; otherwis
 | `portfolio_beta` | `(benchmark='^GSPC', ...) → dict` | Market-value-weighted beta of open positions in `trades` |
 | `print_beta_report` | `(benchmark='^GSPC', ...)` | Console report |
 
+| `sharpe_ratio` | `(ticker, risk_free_rate=0.035, start_date=None, end_date=None, window=None, method='simple', min_obs=30, periods_per_year=252) → dict` | mean(r−rf)/std(r−rf)·√N; also ann_return, ann_volatility, ann_risk_free, n_obs |
+| `watchlist_sharpe` | `(tickers=None, risk_free_rate=0.035, **kw) → pd.DataFrame` | Sharpe per watchlist stock |
+| `portfolio_sharpe` | `(risk_free_rate=0.035, horizon=None, start_date=None, end_date=None, min_obs=30, ...) → dict` | Uses time-weighted `daily_return_pct` from `trades.daily_pnl_history` |
+| `print_sharpe_report` | `(risk_free_rate=0.035, horizon=None, ...)` | Open positions + portfolio |
+| `load_risk_free` | `(symbol='^IRX', ...) → pd.Series` | Annual yield (decimal) from yfinance |
+
+`risk_free_rate` defaults to the hardcoded `DEFAULT_RISK_FREE_RATE = 0.035` (3.5% p.a.); it also accepts a float (annual, 0.04 = 4%), a yfinance yield symbol (e.g. `'^IRX'`), or a Series of annual rates.
+
 Benchmark is any yfinance symbol (default S&P 500 `^GSPC`). Stock and benchmark closes are aligned on calendar date.
 
 ---

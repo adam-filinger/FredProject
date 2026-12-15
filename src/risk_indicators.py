@@ -19,6 +19,20 @@ portfolio_beta(benchmark='^GSPC', ...) -> dict
 print_beta_report(benchmark='^GSPC', ...)
     Console report: per-position beta, weights and portfolio beta.
 
+sharpe_ratio(ticker, risk_free_rate=0.035, start_date=None, end_date=None,
+             window=None, method='simple', min_obs=30, periods_per_year=252) -> dict
+    Annualised Sharpe ratio of a single stock: mean(r - rf) / std(r - rf) * sqrt(N).
+
+watchlist_sharpe(tickers=None, risk_free_rate=0.035, ...) -> pd.DataFrame
+    Sharpe ratio of every watchlist stock (or a subset).
+
+portfolio_sharpe(risk_free_rate=0.035, horizon=None, start_date=None, end_date=None, ...) -> dict
+    Sharpe ratio of the actual portfolio, from the time-weighted daily returns
+    in trades.daily_pnl_history() (accounts for buys/sells over time).
+
+print_sharpe_report(risk_free_rate=0.035, ...)
+    Console report: per-stock Sharpe for open positions + portfolio Sharpe.
+
 Notes
 -----
 * Stock prices come from the local DB (price_data); benchmark prices are
@@ -27,11 +41,16 @@ Notes
   inner join.
 * Any yfinance symbol can be used as benchmark, e.g. '^GSPC' (S&P 500, default),
   '^IXIC' (Nasdaq), '^STOXX50E', 'URTH' (MSCI World ETF).
+* ``risk_free_rate`` (Sharpe) accepts:
+    - a float: constant ANNUAL rate, e.g. 0.04 for 4 %;
+    - a str: yfinance yield symbol quoted in percent, e.g. '^IRX'
+      (13-week US T-bill) -> time-varying daily rate;
+    - a pd.Series of annual rates (decimal) indexed by date.
 """
 
 import os
 import sys
-from typing import Optional, List
+from typing import Optional, List, Union
 
 import numpy as np
 import pandas as pd
@@ -45,6 +64,7 @@ import portfolio
 import trades
 
 DEFAULT_BENCHMARK = "^GSPC"  # S&P 500
+DEFAULT_RISK_FREE_RATE = 0.035  # 3.5 % p.a. (hardcoded base; pass "^IRX" etc. for dynamic)
 
 
 # ── Data helpers ──────────────────────────────────────────────────────────────
@@ -281,5 +301,228 @@ def print_beta_report(benchmark: str = DEFAULT_BENCHMARK, **kwargs) -> None:
     print(f"{'Portfolio beta':<19}{res['portfolio_beta']:>17.2f}\n")
 
 
+# ── Sharpe ratio ──────────────────────────────────────────────────────────────
+
+def load_risk_free(
+    symbol: str = "^IRX",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> pd.Series:
+    """Download an annual yield series (yfinance, quoted in %) as decimals."""
+    return load_benchmark(symbol, start_date, end_date) / 100.0
+
+
+def _risk_free_daily(
+    risk_free_rate: Union[float, str, pd.Series],
+    index: pd.DatetimeIndex,
+    periods_per_year: int,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> pd.Series:
+    """Per-period risk-free return aligned to ``index``."""
+    if isinstance(risk_free_rate, str):
+        risk_free_rate = load_risk_free(risk_free_rate, start_date, end_date)
+    if isinstance(risk_free_rate, pd.Series):
+        annual = _daily_close(risk_free_rate).reindex(index, method="ffill")
+        annual = annual.bfill().fillna(0.0)
+    else:
+        annual = pd.Series(float(risk_free_rate), index=index)
+    # Geometric de-annualisation: (1 + R)^(1/N) - 1
+    return (1.0 + annual) ** (1.0 / periods_per_year) - 1.0
+
+
+def _sharpe_from_returns(
+    rets: pd.Series,
+    rf: pd.Series,
+    periods_per_year: int,
+) -> dict:
+    """Core Sharpe computation on aligned per-period returns."""
+    excess = rets - rf
+    sd = excess.std(ddof=1)
+    if sd == 0 or np.isnan(sd):
+        raise ValueError("Return volatility is zero; Sharpe ratio undefined.")
+    ann = np.sqrt(periods_per_year)
+    return {
+        "sharpe": float(excess.mean() / sd * ann),
+        "ann_return": float((1.0 + rets).prod() ** (periods_per_year / len(rets)) - 1.0),
+        "ann_volatility": float(rets.std(ddof=1) * ann),
+        "ann_risk_free": float((1.0 + rf.mean()) ** periods_per_year - 1.0),
+        "n_obs": int(len(rets)),
+        "start": rets.index[0].date().isoformat(),
+        "end": rets.index[-1].date().isoformat(),
+    }
+
+
+def sharpe_ratio(
+    ticker: str,
+    risk_free_rate: Union[float, str, pd.Series] = DEFAULT_RISK_FREE_RATE,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    window: Optional[int] = None,
+    method: str = "simple",
+    min_obs: int = 30,
+    periods_per_year: int = 252,
+    refresh: bool = True,
+) -> dict:
+    """
+    Annualised Sharpe ratio of a single stock.
+
+    Sharpe = mean(r - rf) / std(r - rf) * sqrt(periods_per_year), on daily returns.
+
+    Parameters
+    ----------
+    ticker : str
+        Watchlist ticker (must have prices in the DB).
+    risk_free_rate : float | str | pd.Series
+        Annual risk-free rate (0.04 = 4 %), a yfinance yield symbol such as
+        '^IRX', or a Series of annual rates. Default DEFAULT_RISK_FREE_RATE (3.5 %).
+    start_date, end_date : str, optional
+        'YYYY-MM-DD' bounds of the sample.
+    window : int, optional
+        Use only the last ``window`` daily returns.
+    method : {'simple', 'log'}
+        Return definition.
+    min_obs : int
+        Minimum number of returns required.
+    periods_per_year : int
+        Annualisation factor (252 trading days).
+    refresh : bool
+        If True (default), stale stored prices are updated first.
+
+    Returns
+    -------
+    dict with keys: ticker, sharpe, ann_return, ann_volatility, ann_risk_free,
+    n_obs, start, end.
+    """
+    ticker = ticker.upper().strip()
+    if refresh:
+        price_data.ensure_fresh([ticker])
+    df = price_data.load(ticker)
+    if df.empty or "close" not in df.columns:
+        raise ValueError(f"No price data for '{ticker}'.")
+    px = _daily_close(df["close"])
+    if start_date:
+        px = px[px.index >= pd.to_datetime(start_date)]
+    if end_date:
+        px = px[px.index <= pd.to_datetime(end_date)]
+
+    rets = _returns(px, method)
+    if window:
+        rets = rets.tail(window)
+    if len(rets) < min_obs:
+        raise ValueError(
+            f"Only {len(rets)} returns for '{ticker}' (min_obs={min_obs})."
+        )
+
+    rf = _risk_free_daily(risk_free_rate, rets.index, periods_per_year,
+                          start_date, end_date)
+    if method == "log":
+        rf = np.log1p(rf)
+    return {"ticker": ticker, **_sharpe_from_returns(rets, rf, periods_per_year)}
+
+
+def watchlist_sharpe(
+    tickers: Optional[List[str]] = None,
+    risk_free_rate: Union[float, str, pd.Series] = DEFAULT_RISK_FREE_RATE,
+    **kwargs,
+) -> pd.DataFrame:
+    """Sharpe ratio for each ticker (default: whole watchlist). Failures are skipped."""
+    resolved = portfolio._resolve_tickers(tickers)
+    if not resolved:
+        return pd.DataFrame()
+    price_data.ensure_fresh(resolved)
+    if isinstance(risk_free_rate, str):  # download once for the whole batch
+        risk_free_rate = load_risk_free(risk_free_rate)
+    rows = []
+    for t in resolved:
+        try:
+            rows.append(sharpe_ratio(t, risk_free_rate, refresh=False, **kwargs))
+        except Exception as exc:
+            print(f"  [risk_indicators] skipping {t}: {exc}")
+    if not rows:
+        return pd.DataFrame()
+    return pd.DataFrame(rows).set_index("ticker").sort_values("sharpe", ascending=False)
+
+
+def portfolio_sharpe(
+    risk_free_rate: Union[float, str, pd.Series] = DEFAULT_RISK_FREE_RATE,
+    horizon=None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    min_obs: int = 30,
+    periods_per_year: int = 252,
+    refresh: bool = True,
+) -> dict:
+    """
+    Sharpe ratio of the real portfolio, based on the time-weighted daily
+    returns (``daily_return_pct``) of ``trades.daily_pnl_history()``.
+
+    Unlike a weights-based estimate, this reflects the actual history of
+    buys/sells. ``horizon``/``start_date``/``end_date`` are passed through to
+    daily_pnl_history (e.g. horizon='90d', '1y', 'ytd').
+
+    Returns dict: sharpe, ann_return, ann_volatility, ann_risk_free, n_obs,
+    start, end.
+    """
+    hist = trades.daily_pnl_history(
+        horizon=horizon, start_date=start_date, end_date=end_date, refresh=refresh
+    )
+    if hist.empty:
+        raise ValueError("No portfolio history; cannot compute Sharpe ratio.")
+    hist.index = pd.to_datetime(hist.index)
+    # Drop days on which nothing was held yet (return is trivially 0).
+    held = hist["market_value"].shift(1).fillna(0.0) > 1e-6
+    rets = (hist.loc[held, "daily_return_pct"] / 100.0).astype(float)
+    if len(rets) < min_obs:
+        raise ValueError(
+            f"Only {len(rets)} portfolio returns available (min_obs={min_obs})."
+        )
+    rf = _risk_free_daily(risk_free_rate, rets.index, periods_per_year,
+                          start_date, end_date)
+    return _sharpe_from_returns(rets, rf, periods_per_year)
+
+
+def print_sharpe_report(
+    risk_free_rate: Union[float, str, pd.Series] = DEFAULT_RISK_FREE_RATE,
+    horizon=None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    min_obs: int = 30,
+) -> None:
+    """Console report: Sharpe of each open position and of the whole portfolio."""
+    if isinstance(risk_free_rate, str):
+        risk_free_rate = load_risk_free(risk_free_rate)
+
+    pnl = trades.pnl_by_ticker()
+    if "ticker" in pnl.columns:
+        pnl = pnl.set_index("ticker")
+    held = list(pnl[pnl["open_qty"] > 1e-9].index) if not pnl.empty else []
+
+    if horizon is not None and start_date is None:
+        start_date = trades._parse_horizon(horizon, None, None, None)[0]
+        start_date = None if start_date is None else pd.Timestamp(start_date).strftime("%Y-%m-%d")
+
+    print("\n=== Sharpe ratio report ===")
+    if held:
+        per = watchlist_sharpe(held, risk_free_rate, start_date=start_date,
+                               end_date=end_date, min_obs=min_obs)
+        if not per.empty:
+            print(f"{'Ticker':<10}{'Sharpe':>8}{'Ann.Ret':>10}{'Ann.Vol':>10}{'Obs':>6}")
+            for t, r in per.iterrows():
+                print(f"{t:<10}{r['sharpe']:>8.2f}{r['ann_return']*100:>9.1f}%"
+                      f"{r['ann_volatility']*100:>9.1f}%{int(r['n_obs']):>6}")
+            print("-" * 44)
+    try:
+        p = portfolio_sharpe(risk_free_rate, start_date=start_date,
+                             end_date=end_date, min_obs=min_obs, refresh=False)
+        print(f"{'PORTFOLIO':<10}{p['sharpe']:>8.2f}{p['ann_return']*100:>9.1f}%"
+              f"{p['ann_volatility']*100:>9.1f}%{p['n_obs']:>6}")
+        print(f"  period {p['start']} -> {p['end']}, "
+              f"risk-free {p['ann_risk_free']*100:.2f}% p.a.\n")
+    except ValueError as exc:
+        print(f"  Portfolio Sharpe unavailable: {exc}\n")
+
+
 if __name__ == "__main__":
     print_beta_report()
+    print_sharpe_report()
